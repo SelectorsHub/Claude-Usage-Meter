@@ -1,4 +1,9 @@
 // content-script.js (isolated world, v1.29)
+// - v1.5.8: NEW CLAUDE.AI LAYOUT. claude.ai is A/B testing a layout that keeps
+//   the old page mounted, hidden, underneath the new one. Every page lookup
+//   (composer, nav, model picker, Projects anchor, theme root) now takes the
+//   first VISIBLE match (isShown / firstShown), so the strip no longer mounts
+//   onto the invisible old chat box on accounts in that test.
 // - v1.5.6: RATING CARD BACK TO PRE-1.5.2: first after 3 days, then every 2
 //   days until Rate us is clicked, no dismissal cap, no "Don't show these
 //   cards" link on it. Only the Settings "Tips & requests" switch hides it.
@@ -493,9 +498,35 @@
   const MODEL_REGEX = /(?:Claude\s+)?(Opus|Sonnet|Haiku|Fable|Mythos)(?:\s+(\d+(?:\.\d+)?))?/i;
   let lastReportedModelFull = null;
 
+  /* v1.5.8 - claude.ai's new layout (an A/B test, Dec 2026) keeps the OLD page
+     mounted underneath it with visibility: hidden. A plain querySelector then
+     returns the hidden copy first (the composer, the nav, the model picker),
+     and the strip mounted onto a chat box nobody can see - "the meter stopped
+     showing" on exactly the accounts in the test. A visibility:hidden element
+     still has a size, an offsetParent and client rects, so those checks don't
+     catch it; checkVisibility({ visibilityProperty }) does. Browsers without
+     it get the computed-style walk below. */
+  function isShown(el) {
+    if (!el || !el.isConnected) return false;
+    if (typeof el.checkVisibility === "function") {
+      try { return el.checkVisibility({ visibilityProperty: true, checkVisibilityCSS: true }); } catch (_) {}
+    }
+    if (el.getClientRects().length === 0) return false;
+    const cs = getComputedStyle(el);
+    return cs.visibility !== "hidden" && cs.visibility !== "collapse";
+  }
+  // First match of any selector (in order) that is actually on screen.
+  function firstShown(...selectors) {
+    for (const sel of selectors) {
+      for (const el of document.querySelectorAll(sel)) if (isShown(el)) return el;
+    }
+    return null;
+  }
+
   function detectModel() {
     const candidates = [];
     for (const btn of document.querySelectorAll("button, [role='button'], [aria-haspopup]")) {
+      if (!isShown(btn)) continue;   // v1.5.8: not the hidden old page's picker
       const text = (btn.innerText || btn.textContent || "").trim();
       if (!text || text.length > 60) continue;
       const m = text.match(MODEL_REGEX);
@@ -648,7 +679,7 @@
     //    ignore the skin name. The cds-root <div> mirrors data-mode too, so we
     //    scan it as well in case it ever diverges from <html>.
     const attrs = ["data-mode", "data-theme", "data-color-scheme", "data-color-mode"];
-    const nodes = [html, body, document.querySelector(".cds-root[data-mode]")];
+    const nodes = [html, body, firstShown(".cds-root[data-mode]") || document.querySelector(".cds-root[data-mode]")];
     for (const node of nodes) {
       if (!node) continue;
       for (const a of attrs) {
@@ -5552,7 +5583,7 @@
   }
 
   function findSidebarAnchor() {
-    const nav = document.querySelector("nav") || document.querySelector('[role="navigation"]');
+    const nav = firstShown("nav", '[role="navigation"]');
     const scope = nav || document.body;
 
     const byLabel = findSidebarByLabel(scope);
@@ -5727,7 +5758,7 @@
   // The evergreen tools row stays at the bottom by design (see mountPromo).
   // Only time-sensitive news earns the top slot.
   function findPromoTopAnchor() {
-    const nav = document.querySelector("nav") || document.querySelector('[role="navigation"]');
+    const nav = firstShown("nav", '[role="navigation"]');
     const scope = nav || document.body;
     const link = scope.querySelector('a[href="/new"]');
     if (!link || link.getClientRects().length === 0) return null;
@@ -5985,19 +6016,17 @@
   // ---- anchor + button ---------------------------------------------------
 
   function findProjectsSpot() {
-    const seg =
-      document.querySelector('[data-surface-segment="cowork"]') ||
-      document.querySelector("[data-surface-segment]");
+    const seg = firstShown('[data-surface-segment="cowork"]', "[data-surface-segment]");
     let node =
       (seg &&
         (seg.closest('[data-cds="SegmentedControl"]') || seg.closest('[role="radiogroup"]'))) ||
       null;
 
     if (!node) {
-      const attach = document.querySelector('[data-testid="chat-input-attach"]');
+      const attach = firstShown('[data-testid="chat-input-attach"]');
       node = attach ? attach.closest("div") : null;
     }
-    if (!node || node.offsetParent === null) return null;
+    if (!node || node.offsetParent === null || !isShown(node)) return null;
 
     // display:contents wrappers are not boxes — inserting beside the control
     // inside one still works, but climbing to the real flex row keeps us out of
@@ -6605,7 +6634,7 @@
   // ---- anchoring + the box itself ----------------------------------------
 
   function findChatsHeading() {
-    const nav = document.querySelector("nav") || document.querySelector('[role="navigation"]');
+    const nav = firstShown("nav", '[role="navigation"]');
     const scope = nav || document.body;
     const nodes = scope.querySelectorAll("div, span, h1, h2, h3, h4, h5, p, li, a, button");
     for (const want of CS_HEADINGS) {
@@ -6635,7 +6664,7 @@
   // null, i.e. mount nothing, as before.
   function findChatsHeadingByLinks(scope) {
     if (!scope || scope === document.body) {
-      scope = document.querySelector("nav") || document.querySelector('[role="navigation"]');
+      scope = firstShown("nav", '[role="navigation"]');
       if (!scope) return null;
     }
     const isChatLink = 'a[href^="/chat/"]';
@@ -7208,10 +7237,16 @@
   }
 
   function findMountTarget() {
-    const editor =
-      document.querySelector('div.ProseMirror[contenteditable="true"]') ||
-      document.querySelector('[contenteditable="true"][role="textbox"]') ||
-      document.querySelector('[contenteditable="true"]');
+    // v1.5.8: the VISIBLE editor - see isShown(). data-testid first: the new
+    // layout's composer has hashed classes but keeps the test id.
+    const editor = firstShown(
+      '[data-testid="chat-input"][contenteditable="true"]',
+      '[data-testid="chat-input"] [contenteditable="true"]',
+      'div.ProseMirror[contenteditable="true"]',
+      '[contenteditable="true"][role="textbox"]',
+      '[data-testid="chat-input"]',
+      '[contenteditable="true"]'
+    );
     if (!editor) return null;
 
     let el = editor;

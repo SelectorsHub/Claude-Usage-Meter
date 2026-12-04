@@ -48,10 +48,17 @@
   // and accept Request/URL objects as well as strings.
   function normalizeUrl(input) {
     try {
+      // v1.5.9: also a URL from another realm (instanceof fails), anything
+      // with a string href, and finally String(input) - the new layout's
+      // client does not always hand fetch a plain string or a Request.
       let url =
         typeof input === "string" ? input :
         (typeof URL !== "undefined" && input instanceof URL) ? input.href :
-        (input && typeof input.url === "string") ? input.url : "";
+        (input && typeof input.url === "string") ? input.url :
+        (input && typeof input.href === "string") ? input.href : "";
+      if (!url && input != null && typeof input === "object") {
+        try { const t = String(input); if (/^(https?:|\/)/i.test(t)) url = t; } catch (_) {}
+      }
       if (!url) return "";
       if (url.startsWith("//")) return window.location.protocol + url;
       if (url.startsWith("/")) return window.location.origin + url;
@@ -60,9 +67,14 @@
     } catch (_) { return ""; }
   }
 
+  // v1.5.9: any claude.ai host (a.claude.ai, api.claude.ai ...) and any path
+  // ending in /completion or /retry_completion. The old test wanted the literal
+  // "claude.ai/api/" and missed the reply on some accounts, so Free plans on
+  // them never got a reading.
+  const COMPLETION_RE = /^https?:\/\/(?:[a-z0-9-]+\.)*claude\.ai\/[^?#]*\/(?:retry_)?completion(?:[?#]|$)/i;
   function isCompletionUrl(url) {
     if (!url || typeof url !== "string") return false;
-    return /claude\.ai\/api\/.*\/(completion|retry_completion)(\?|$)/.test(url);
+    return COMPLETION_RE.test(url);
   }
 
   // v1.4.6: the org a completion belongs to, from its URL. Background keys the
@@ -733,6 +745,11 @@
         return response;
       }
       if (!isCompletionUrl(url)) {
+        // v1.5.9: say so when something that looks like a reply was turned
+        // down, so the next format change shows up in one debug session.
+        if (DEBUG && /completion/i.test(url || String(input))) {
+          dlog("NOT matched as completion:", url || "(empty url)", typeof input, input && input.constructor && input.constructor.name);
+        }
         // v1.4.5: claude.ai/code traffic (no-op everywhere else).
         return isCodePage() ? inspectCodeResponse(url, response) : response;
       }
