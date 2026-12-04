@@ -3119,3 +3119,37 @@
 /* v1.5.2: Free-plan hint: a touch wider so the title stays on one line. */
 .cut-rate-nudge.cut-free-hint { width: auto; max-width: calc(100vw - 16px); }
 .cut-free-hint .cut-nudge-title { white-space: nowrap; }
+
+/* ===== v1.6.0 — project chat search: header button + panel =====
+   The button sits in claude.ai's chat header, right before the project name,
+   so it borrows the header's colour and only lights up on hover / when open. */
+.cut-ps-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  margin: 0 4px 0 0;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  opacity: 0.62;
+  cursor: pointer;
+  vertical-align: middle;
+  transition: opacity 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+.cut-ps-btn svg { width: 16px; height: 16px; display: block; }
+.cut-ps-btn:hover { opacity: 1; background: rgba(28, 25, 23, 0.07); }
+.cut-ps-btn.cut-theme-dark:hover { background: rgba(255, 255, 255, 0.09); }
+.cut-ps-btn.cut-ps-open { opacity: 1; color: #d97757; }
+.cut-ps-btn:focus-visible { opacity: 1; outline: 2px solid #d97757; outline-offset: 1px; }
+.cut-ps-pop .cut-ps-field { margin: 0 0 6px; flex: 0 0 auto; }
+.cut-ps-pop .cut-cs-item.cut-ps-current .cut-cs-name { color: #d97757; }
+
+/* v1.6.0 - Projects button vs claude.ai's centred disclaimer: see clearProjOverlap(). */
+#cut-projects-btn.cut-proj-pack { margin-right: auto; }
+#cut-projects-btn.cut-proj-clash { visibility: hidden; pointer-events: none; }

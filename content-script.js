@@ -1,4 +1,18 @@
 // content-script.js (isolated world, v1.29)
+// - v1.6.0 (fix): PROJECTS BUTTON vs DISCLAIMER. Where claude.ai centres
+//   "Claude is AI..." in the row under the chat box, the Projects button
+//   packs left, then goes icon-only, then hides - whatever first clears it
+//   (clearProjOverlap).
+// - v1.6.0 (fix): STRIP JUMPING WHILE SCROLLING. clearOverlap()
+//   now only moves the strip for text PINNED to the composer (out of flow,
+//   close to it, not in a scroller, same offset two passes running) - chat
+//   messages scrolling under the strip no longer count.
+// - v1.6.0: PROJECT SEARCH. In a project chat, a magnifier before the project
+//   name in the header lists that project's chats and filters them as you
+//   type (ensureProjectSearch; background "get-project-conversations"). Same
+//   switch as the sidebar search. STRIP vs DISCLAIMER: in a narrow window
+//   claude.ai pins "Claude is AI and can make mistakes." just above the
+//   composer, through the strip; clearOverlap() lifts the strip clear of it.
 // - v1.5.8: NEW CLAUDE.AI LAYOUT. claude.ai is A/B testing a layout that keeps
 //   the old page mounted, hidden, underneath the new one. Every page lookup
 //   (composer, nav, model picker, Projects anchor, theme root) now takes the
@@ -5041,18 +5055,163 @@
     fitRaf = requestAnimationFrame(() => {
       fitRaf = 0;
       fitStrip(root);
+      clearOverlap(root);
     });
   }
-  // The composer resizing is the whole point of this — a preview panel opening
-  // changes the strip's available width without any DOM mutation or usage
-  // update to hang a re-render off. Safe from feedback loops: the fit classes
-  // only ever change the strip's CHILDREN, never the observed element's own
-  // width, so a fit pass can't retrigger the observer.
+
+  /* v1.6.0 - "Claude is AI and can make mistakes." drawn THROUGH the strip.
+     In a narrow window claude.ai pins that disclaimer just above the
+     composer, out of flow - exactly the band the strip occupies.
+
+     Fix (same release): the first version took ANY text in that band,
+     and the chat transcript scrolls underneath the composer area - so every
+     message passing by lifted the strip by a different amount, and it jumped
+     and flickered while scrolling. Now a candidate has to be PINNED to the
+     composer, not scrolling past it:
+       - it shares a close ancestor with the composer (OVERLAP_MAX_DEPTH
+         levels above it), not just <main>;
+       - somewhere between it and that shared ancestor it is taken out of
+         flow (position absolute / fixed / sticky) - the disclaimer is,
+         transcript text isn't;
+       - it is in no scroll container that the composer isn't also in;
+       - its offset from the composer is the same on two passes in a row.
+     Only then does the strip move, and it stays put while the same
+     disclaimer is there. Nothing qualifying -> margin back to normal. */
+  const OVERLAP_GAP = 4;
+  const OVERLAP_MAX = 64;
+  const OVERLAP_MAX_DEPTH = 5;
+  let overlapLast = null;        // { el, off } from the previous pass
+  function ownText(el) {
+    for (const n of el.childNodes) {
+      if (n.nodeType === 3 && n.nodeValue.trim()) return true;
+    }
+    return false;
+  }
+  // The box of an element's OWN text, not of the element: a full-width
+  // centred line is a full-width <p>, but only its words are in the way.
+  function ownTextRect(el) {
+    let l = Infinity, t = Infinity, r = -Infinity, b = -Infinity;
+    for (const n of el.childNodes) {
+      if (n.nodeType !== 3 || !n.nodeValue.trim()) continue;
+      const range = document.createRange();
+      range.selectNodeContents(n);
+      for (const q of range.getClientRects()) {
+        if (!q.width || !q.height) continue;
+        l = Math.min(l, q.left); t = Math.min(t, q.top); r = Math.max(r, q.right); b = Math.max(b, q.bottom);
+      }
+    }
+    return l === Infinity ? null : { left: l, top: t, right: r, bottom: b };
+  }
+  /* Elements with their own text found at the given points inside `scope`.
+     elementsFromPoint skips anything with pointer-events: none - and a
+     disclaimer line usually is - so for the duration of the probe the scope's
+     subtree is made hit-testable by one attribute + one rule. Synchronous:
+     added, measured, removed before anything paints. */
+  let probeStyle = null;
+  function probeText(scope, points) {
+    if (!scope) return [];
+    if (!probeStyle || !probeStyle.isConnected) {
+      probeStyle = document.createElement("style");
+      probeStyle.textContent = "[data-cut-probe] *{pointer-events:auto!important}";
+      (document.head || document.documentElement).appendChild(probeStyle);
+    }
+    const out = [];
+    const seen = new Set();
+    scope.setAttribute("data-cut-probe", "");
+    try {
+      for (const [x, y] of points) {
+        let stack;
+        try { stack = document.elementsFromPoint(x, y); } catch (_) { continue; }
+        for (const el of stack) {
+          if (seen.has(el)) continue;
+          seen.add(el);
+          if (!scope.contains(el) || el === scope) continue;
+          if (el.closest && el.closest("[id^='cut-'], [class^='cut-'], [class*=' cut-']")) continue;
+          if (!ownText(el) || !isShown(el)) continue;
+          const r = ownTextRect(el);
+          if (r) out.push({ el, r });
+        }
+      }
+    } finally {
+      scope.removeAttribute("data-cut-probe");
+    }
+    return out;
+  }
+  // Pinned to the composer? See the rules above. null = no.
+  function pinnedToComposer(el, composer) {
+    let shared = composer.parentElement;
+    for (let i = 0; i < OVERLAP_MAX_DEPTH && shared && !shared.contains(el); i++) shared = shared.parentElement;
+    if (!shared || !shared.contains(el) || shared === document.body || shared === document.documentElement) return false;
+    let outOfFlow = false;
+    for (let n = el; n && n !== shared; n = n.parentElement) {
+      let cs;
+      try { cs = getComputedStyle(n); } catch (_) { return false; }
+      if (cs.position === "absolute" || cs.position === "fixed" || cs.position === "sticky") outOfFlow = true;
+      const oy = cs.overflowY;
+      if ((oy === "auto" || oy === "scroll") && !n.contains(composer)) return false;   // scrolling content
+    }
+    return outOfFlow;
+  }
+  function clearOverlap(root) {
+    root = root || document.getElementById(OVERLAY_ID);
+    if (!root || !root.isConnected) return;
+    const composer = root.nextElementSibling;
+    if (!composer) return;
+    const cTop = composer.getBoundingClientRect().top;
+    const strip = root.querySelector(".cut-strip") || root;
+    const r = root.getBoundingClientRect();
+    const sr = strip.getBoundingClientRect();
+    if (!sr.width || cTop <= r.top) return;
+
+    let scope = composer.parentElement;
+    for (let i = 1; i < OVERLAP_MAX_DEPTH && scope && scope.parentElement && scope.parentElement !== document.body; i++) scope = scope.parentElement;
+    const pts = [];
+    const ys = [sr.top + 2, (sr.top + sr.bottom) / 2, sr.bottom - 2, (sr.bottom + cTop) / 2];
+    for (const y of ys) {
+      if (y >= cTop) continue;
+      for (let i = 0; i <= 6; i++) pts.push([sr.left + 4 + ((sr.width - 8) * i) / 6, y]);
+    }
+    let best = null;
+    for (const { el, r: er } of probeText(scope, pts)) {
+      if (el.contains(root) || el.contains(composer)) continue;
+      if (er.bottom <= r.top || er.top >= cTop || er.bottom - er.top > OVERLAP_MAX) continue;
+      if (er.right <= sr.left || er.left >= sr.right) continue;       // words beside the strip, not under it
+      if (!pinnedToComposer(el, composer)) continue;
+      if (!best || er.top < best.top) best = { el, top: er.top };
+    }
+
+    let want = 0;
+    if (best) {
+      const off = Math.round(cTop - best.top);
+      const steady = overlapLast && overlapLast.el === best.el && Math.abs(overlapLast.off - off) <= 1;
+      overlapLast = { el: best.el, off };
+      if (!steady) { scheduleFitSoon(); return; }    // confirm on the next pass before moving
+      want = Math.min(OVERLAP_MAX, Math.max(0, off + OVERLAP_GAP));
+    } else {
+      overlapLast = null;
+    }
+    const now = parseFloat(root.style.marginBottom) || 0;
+    if (Math.abs(now - want) < 1) return;
+    root.style.marginBottom = want ? want + "px" : "";
+  }
+  // One follow-up pass shortly after, for the two-pass confirmation.
+  let overlapFollowUp = 0;
+  function scheduleFitSoon() {
+    if (overlapFollowUp) return;
+    overlapFollowUp = setTimeout(() => { overlapFollowUp = 0; scheduleFit(); }, 250);
+  }
+  let overlapResizeHooked = false;
   function observeFit(root) {
     if (!root || typeof ResizeObserver === "undefined") return;
     if (fitObserver) fitObserver.disconnect();
     fitObserver = new ResizeObserver(() => scheduleFit());
     fitObserver.observe(root);
+    // v1.6.0: the disclaimer moves with the window's HEIGHT too, which never
+    // resizes the strip itself.
+    if (!overlapResizeHooked) {
+      overlapResizeHooked = true;
+      window.addEventListener("resize", () => scheduleFit(), { passive: true });
+    }
   }
 
   function renderInto(root) {
@@ -6082,7 +6241,7 @@
         spot.row.insertBefore(existing, spot.after.nextSibling);
       }
       observeProjFit(spot.composer);
-      applyProjFit(spot.composer);
+      applyProjFit(spot.composer);   // v1.6.0: also re-checks the disclaimer overlap
       return;
     }
 
@@ -6137,6 +6296,48 @@
     const btn = document.getElementById(PROJ_BTN_ID);
     if (!btn || !composer) return;
     btn.classList.toggle("cut-proj-icononly", composer.clientWidth < PROJ_ICON_ONLY_W);
+    clearProjOverlap(btn, composer);
+  }
+
+  /* v1.6.0 - the Projects button printed over "Claude is AI and can make
+     mistakes." In some layouts claude.ai centres that line in the row under
+     the chat box - the row the button lives in, and the button, as a middle
+     item of a space-between row, lands right in the centre too.
+
+     Each pass starts from the plain button and escalates only while some
+     claude.ai text still sits on it:
+       1. cut-proj-pack  - margin-right:auto, so it packs left beside the + /
+                           mic controls instead of floating in the middle;
+       2. icon only      - the label and caret go;
+       3. cut-proj-clash - hidden (the sidebar's Projects is still there).
+     All in one synchronous pass (layout reads, no paint in between), so the
+     button never visibly hops. Re-run on every composer resize and re-render. */
+  function textOnButton(btn, composer) {
+    const br = btn.getBoundingClientRect();
+    if (!br.width || !br.height) return false;
+    let scope = composer;
+    for (let i = 0; i < 4 && scope.parentElement && !scope.contains(btn); i++) scope = scope.parentElement;
+    if (!scope.contains(btn)) return false;
+    const pts = [];
+    for (const f of [0.3, 0.7]) for (let i = 0; i <= 4; i++) pts.push([br.left + 1 + ((br.width - 2) * i) / 4, br.top + br.height * f]);
+    for (const { el, r } of probeText(scope, pts)) {
+      if (el === btn || btn.contains(el) || el.contains(btn)) continue;
+      if (r.right > br.left + 1 && r.left < br.right - 1 && r.bottom > br.top + 1 && r.top < br.bottom - 1) return true;
+    }
+    return false;
+  }
+  function clearProjOverlap(btn, composer) {
+    const smallAnyway = composer.clientWidth < PROJ_ICON_ONLY_W;
+    btn.classList.remove("cut-proj-pack", "cut-proj-clash");
+    btn.classList.toggle("cut-proj-icononly", smallAnyway);
+    if (!textOnButton(btn, composer)) return;
+    btn.classList.add("cut-proj-pack");
+    if (!textOnButton(btn, composer)) return;
+    if (!smallAnyway) {
+      btn.classList.add("cut-proj-icononly");
+      if (!textOnButton(btn, composer)) return;
+    }
+    btn.classList.add("cut-proj-clash");
   }
 
   // ---- the popover -------------------------------------------------------
@@ -6852,6 +7053,7 @@
   }
 
   function ensureChatSearch() {
+    ensureProjectSearch();   // v1.6.0: same switch, same re-check cadence
     const existing = document.getElementById(CS_WRAP_ID);
 
     if (!chatSearchEnabled) {
@@ -7236,6 +7438,367 @@
     window.location.assign(chatHref(uuid));
   }
 
+
+  // ===== v1.6.0: search one project's chats, from the chat header =====
+  //
+  // Inside a project chat claude.ai's header reads "<Project> / <chat title>".
+  // A magnifier goes immediately BEFORE the project name; it opens a panel
+  // that lists that project's chats, newest first, and filters them by title
+  // as you type. Same switch as the sidebar search (settings.chatSearch).
+  //
+  // The header is found by its project link (href /project/<uuid>) near the
+  // top of the visible page, never by class names. Links in the sidebar, in
+  // menus or dialogs, or on the hidden old page (see isShown) don't count.
+  // No such link (not in a project, logged out, a redesign) -> no button.
+  const PS_BTN_ID = "cut-proj-search";
+  const PS_POP_ID = "cut-proj-search-pop";
+  const PS_HEADER_MAX_TOP = 140;      // px from the top: header, not page body
+
+  const ps = {
+    uuid: null, name: "",
+    list: null, error: null, loading: false, at: 0,
+    query: "", active: -1, open: false, debounce: null,
+    outside: null, keys: null, follow: null
+  };
+
+  function findProjectCrumb() {
+    for (const a of document.querySelectorAll('a[href*="/project/"]')) {
+      const m = /\/project\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i
+        .exec(a.getAttribute("href") || "");
+      if (!m) continue;
+      if (a.closest('nav, aside, [role="navigation"], [role="dialog"], [role="menu"], [role="listbox"], .dframe-sidebar')) continue;
+      if (a.closest("[id^='cut-'], [class^='cut-'], [class*=' cut-']")) continue;
+      if (!isShown(a)) continue;
+      const r = a.getBoundingClientRect();
+      if (r.width < 8 || r.height > 60 || r.top < 0 || r.top > PS_HEADER_MAX_TOP) continue;
+      const name = (a.textContent || "").trim();
+      if (!name || name.length > 120) continue;
+      return { link: a, uuid: m[1].toLowerCase(), name };
+    }
+    return null;
+  }
+
+  function buildProjectSearchBtn() {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.id = PS_BTN_ID;
+    b.className = "cut-ps-btn";
+    b.innerHTML = csIcon();
+    b.addEventListener("mousedown", (e) => e.preventDefault());
+    b.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (ps.open) closeProjectSearch(); else openProjectSearch();
+    });
+    return b;
+  }
+
+  function labelProjectSearchBtn(b) {
+    const t = tx("d.ps.btn.title", { project: ps.name });
+    b.title = t;
+    b.setAttribute("aria-label", t);
+  }
+
+  function ensureProjectSearch() {
+    let btn = document.getElementById(PS_BTN_ID);
+    const crumb = chatSearchEnabled && chatSearchSettingsKnown ? findProjectCrumb() : null;
+    if (!crumb) {
+      if (ps.open) closeProjectSearch();
+      if (btn) btn.remove();
+      return;
+    }
+    if (crumb.uuid !== ps.uuid) {
+      if (ps.open) closeProjectSearch();
+      ps.uuid = crumb.uuid;
+      ps.list = null; ps.error = null; ps.at = 0; ps.query = "";
+    }
+    ps.name = crumb.name;
+    if (!btn) btn = buildProjectSearchBtn();
+    labelProjectSearchBtn(btn);
+    btn.classList.toggle("cut-theme-dark", detectClaudeTheme() === "dark");
+    if (btn.nextElementSibling !== crumb.link || btn.parentElement !== crumb.link.parentElement) {
+      crumb.link.parentElement.insertBefore(btn, crumb.link);
+    }
+    if (ps.open) positionProjectSearch();
+  }
+
+  function loadProjectChats(force) {
+    if (ps.loading || !ps.uuid) return;
+    if (!force && ps.list && Date.now() - ps.at < CS_FRESH_MS) return;
+    ps.loading = true;
+    const want = ps.uuid;
+    renderProjectSearch();
+    try {
+      chrome.runtime.sendMessage({ type: "get-project-conversations", projectUuid: want, force: !!force }, (resp) => {
+        void chrome.runtime.lastError;
+        ps.loading = false;
+        if (want !== ps.uuid) return;            // switched project meanwhile
+        if (resp && resp.ok) {
+          ps.list = Array.isArray(resp.conversations) ? resp.conversations : [];
+          ps.error = null;
+          ps.at = Date.now();
+        } else {
+          ps.error = (resp && resp.error) || "unavailable";
+        }
+        renderProjectSearch();
+      });
+    } catch (_) {
+      ps.loading = false;
+      ps.error = "unavailable";
+      renderProjectSearch();
+    }
+  }
+
+  function psMatches() {
+    if (!ps.list) return [];
+    const q = ps.query.toLowerCase();
+    if (!q) return ps.list.slice();               // newest first already
+    const scored = [];
+    for (const c of ps.list) {
+      const sc = csScore(c, q);
+      if (sc >= 0) scored.push({ c, sc });
+    }
+    scored.sort((a, b) => (a.sc - b.sc) || (b.c.updatedAt - a.c.updatedAt));
+    return scored.map((x) => x.c);
+  }
+
+  function psRows() {
+    const pop = document.getElementById(PS_POP_ID);
+    return pop ? Array.from(pop.querySelectorAll(".cut-cs-item")) : [];
+  }
+
+  function psSetActive(i, scroll) {
+    const rows = psRows();
+    ps.active = i;
+    rows.forEach((r, n) => r.classList.toggle("cut-cs-active", n === i));
+    if (scroll && rows[i]) rows[i].scrollIntoView({ block: "nearest" });
+  }
+
+  function psGo(uuid, ev) {
+    if (!uuid) return;
+    if (ev && (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.button === 1)) return;
+    if (ev) ev.preventDefault();
+    closeProjectSearch();
+    window.location.assign(chatHref(uuid));
+  }
+
+  function psRow(c) {
+    const a = document.createElement("a");
+    a.className = "cut-cs-item";
+    a.href = chatHref(c.uuid);
+    a.setAttribute("role", "option");
+    a.dataset.uuid = c.uuid;
+    const top = document.createElement("span");
+    top.className = "cut-cs-top";
+    const name = document.createElement("span");
+    name.className = "cut-cs-name";
+    csHighlight(name, c.name, ps.query.toLowerCase());
+    const when = document.createElement("span");
+    when.className = "cut-cs-when";
+    when.textContent = csWhen(c.updatedAt);
+    top.appendChild(name);
+    top.appendChild(when);
+    a.appendChild(top);
+    if (location.pathname.indexOf(c.uuid) !== -1) a.classList.add("cut-ps-current");
+    a.addEventListener("click", (e) => psGo(c.uuid, e));
+    a.addEventListener("mousemove", () => {
+      const i = psRows().indexOf(a);
+      if (i > -1 && i !== ps.active) psSetActive(i, false);
+    });
+    return a;
+  }
+
+  function buildProjectSearchPop() {
+    const pop = document.createElement("div");
+    pop.id = PS_POP_ID;
+    pop.className = "cut-cs-pop cut-ps-pop";
+    pop.setAttribute("role", "dialog");
+
+    const field = document.createElement("div");
+    field.className = "cut-cs-wrap cut-ps-field";
+    const icon = document.createElement("span");
+    icon.className = "cut-cs-ico";
+    icon.innerHTML = csIcon();
+    const input = document.createElement("input");
+    input.type = "text";
+    input.className = "cut-cs-input";
+    input.setAttribute("autocomplete", "off");
+    input.setAttribute("spellcheck", "false");
+    const clear = document.createElement("button");
+    clear.type = "button";
+    clear.className = "cut-cs-clear";
+    clear.textContent = "×";
+    clear.setAttribute("aria-label", tx("d.cs.clear"));
+    clear.addEventListener("mousedown", (e) => e.preventDefault());
+    clear.addEventListener("click", (e) => {
+      e.preventDefault(); e.stopPropagation();
+      input.value = ""; field.classList.remove("cut-cs-has-text");
+      ps.query = ""; ps.active = -1; renderProjectSearch(); input.focus();
+    });
+    input.addEventListener("input", () => {
+      field.classList.toggle("cut-cs-has-text", !!input.value);
+      if (ps.debounce) clearTimeout(ps.debounce);
+      ps.debounce = setTimeout(() => {
+        ps.debounce = null;
+        ps.query = input.value.trim();
+        ps.active = -1;
+        renderProjectSearch();
+      }, CS_DEBOUNCE_MS);
+    });
+    input.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" || ev.key === "ArrowDown" || ev.key === "ArrowUp" || ev.key === "Escape") ev.stopPropagation();
+    });
+    field.appendChild(icon);
+    field.appendChild(input);
+    field.appendChild(clear);
+
+    const list = document.createElement("div");
+    list.className = "cut-cs-list";
+    list.setAttribute("role", "listbox");
+
+    const brand = document.createElement("div");
+    brand.className = "cut-cs-brand";
+    const brandText = document.createElement("span");
+    brandText.textContent = tx("d.cs.brand.text");
+    const brandBtn = document.createElement("button");
+    brandBtn.type = "button";
+    brandBtn.className = "cut-cs-brand-link";
+    brandBtn.textContent = tx("d.cs.brand.link");
+    brandBtn.addEventListener("mousedown", (e) => e.preventDefault());
+    brandBtn.addEventListener("click", (e) => {
+      e.preventDefault(); e.stopPropagation();
+      closeProjectSearch();
+      openMeterSettings();
+    });
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = "cut-cs-close";
+    close.textContent = "×";
+    close.setAttribute("aria-label", tx("d.cs.close.aria"));
+    close.title = tx("d.cs.close.title");
+    close.addEventListener("mousedown", (e) => e.preventDefault());
+    close.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); closeProjectSearch(); });
+    brand.appendChild(brandText);
+    brand.appendChild(brandBtn);
+    brand.appendChild(close);
+
+    pop.appendChild(field);
+    pop.appendChild(list);
+    pop.appendChild(brand);
+    return pop;
+  }
+
+  function renderProjectSearch() {
+    const pop = document.getElementById(PS_POP_ID);
+    if (!pop || !ps.open) return;
+    const input = pop.querySelector(".cut-cs-input");
+    if (input) {
+      const ph = tx("d.ps.placeholder", { project: ps.name });
+      input.placeholder = ph;
+      input.setAttribute("aria-label", ph);
+    }
+    const list = pop.querySelector(".cut-cs-list");
+    if (!list) return;
+    list.textContent = "";
+    if (ps.error && !ps.list) {
+      list.appendChild(csNote(ps.error === "not_signed_in" ? tx("d.cs.err.signedOut") : tx("d.cs.err.load")));
+    } else if (!ps.list) {
+      list.appendChild(csNote(tx("d.cs.searching")));
+    } else if (!ps.list.length) {
+      list.appendChild(csNote(tx("d.ps.empty")));
+    } else {
+      const rows = psMatches();
+      if (rows.length) for (const c of rows.slice(0, CS_LIST_CAP)) list.appendChild(psRow(c));
+      else list.appendChild(csNote(tx("d.cs.noMatch")));
+    }
+    if (ps.active >= 0) psSetActive(Math.min(ps.active, psRows().length - 1), false);
+    positionProjectSearch();
+  }
+
+  function positionProjectSearch() {
+    const pop = document.getElementById(PS_POP_ID);
+    const btn = document.getElementById(PS_BTN_ID);
+    if (!pop || !btn || !ps.open || !btn.isConnected) return;
+    const br = btn.getBoundingClientRect();
+    const margin = 10;
+    const vw = window.innerWidth, vh = window.innerHeight;
+    const width = Math.min(380, vw - margin * 2);
+    pop.style.width = width + "px";
+    pop.style.maxHeight = Math.max(200, Math.min(480, vh - br.bottom - margin - 8)) + "px";
+    pop.style.left = Math.max(margin, Math.min(br.left, vw - width - margin)) + "px";
+    pop.style.top = (br.bottom + 6) + "px";
+  }
+
+  function openProjectSearch() {
+    const btn = document.getElementById(PS_BTN_ID);
+    if (!btn || !ps.uuid) return;
+    if (csPopOpen) closeChatSearchPop();
+    let pop = document.getElementById(PS_POP_ID);
+    if (!pop) pop = buildProjectSearchPop();
+    ps.open = true;
+    ps.active = -1;
+    btn.classList.add("cut-ps-open");
+    btn.setAttribute("aria-expanded", "true");
+    const dark = detectClaudeTheme() === "dark";
+    pop.classList.toggle("cut-cs-dark", dark);
+    const field = pop.querySelector(".cut-ps-field");
+    if (field) field.classList.toggle("cut-theme-dark", dark);
+    document.body.appendChild(pop);
+    const input = pop.querySelector(".cut-cs-input");
+    if (input) {
+      input.value = ps.query;
+      field.classList.toggle("cut-cs-has-text", !!ps.query);
+    }
+    loadProjectChats(false);
+    renderProjectSearch();
+    if (input) setTimeout(() => input.focus(), 0);
+
+    let queued = false;
+    ps.follow = () => {
+      if (queued) return;
+      queued = true;
+      requestAnimationFrame(() => { queued = false; positionProjectSearch(); });
+    };
+    window.addEventListener("resize", ps.follow);
+    window.addEventListener("scroll", ps.follow, true);
+
+    ps.keys = (ev) => {
+      if (!ps.open) return;
+      if (ev.key === "Escape") { ev.preventDefault(); closeProjectSearch(); btn.focus(); return; }
+      const rows = psRows();
+      if (!rows.length) return;
+      if (ev.key === "ArrowDown") { ev.preventDefault(); psSetActive(ps.active < rows.length - 1 ? ps.active + 1 : 0, true); }
+      else if (ev.key === "ArrowUp") { ev.preventDefault(); psSetActive(ps.active > 0 ? ps.active - 1 : rows.length - 1, true); }
+      else if (ev.key === "Enter") {
+        const pick = rows[ps.active >= 0 ? ps.active : 0];
+        if (pick) { ev.preventDefault(); psGo(pick.dataset.uuid, ev); }
+      }
+    };
+    document.addEventListener("keydown", ps.keys, true);
+
+    ps.outside = (ev) => {
+      if (pop.contains(ev.target) || btn.contains(ev.target)) return;
+      closeProjectSearch();
+    };
+    setTimeout(() => document.addEventListener("click", ps.outside, true), 0);
+  }
+
+  function closeProjectSearch() {
+    ps.open = false;
+    ps.active = -1;
+    if (ps.outside) { document.removeEventListener("click", ps.outside, true); ps.outside = null; }
+    if (ps.keys) { document.removeEventListener("keydown", ps.keys, true); ps.keys = null; }
+    if (ps.follow) {
+      window.removeEventListener("resize", ps.follow);
+      window.removeEventListener("scroll", ps.follow, true);
+      ps.follow = null;
+    }
+    const btn = document.getElementById(PS_BTN_ID);
+    if (btn) { btn.classList.remove("cut-ps-open"); btn.setAttribute("aria-expanded", "false"); }
+    const pop = document.getElementById(PS_POP_ID);
+    if (pop && pop.parentNode) pop.remove();
+  }
+
   function findMountTarget() {
     // v1.5.8: the VISIBLE editor - see isShown(). data-testid first: the new
     // layout's composer has hashed classes but keeps the test id.
@@ -7315,6 +7878,7 @@
       // under us — disconnect/observe is idempotent, so this is safe to repeat.
       observeFit(existing);
       renderInto(existing);
+      scheduleFit(existing);   // v1.6.0: re-check the overlap as claude.ai re-renders
       return;
     }
     if (existing) existing.remove();

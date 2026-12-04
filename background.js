@@ -2631,6 +2631,7 @@ let bodyCache = new Map();        // uuid -> { text, at }
 function clearConvosCache() {
   convosCache = null;
   bodyCache.clear();
+  projectConvosCache.clear();
 }
 
 // Accepts the bare array the endpoint returns today plus the usual envelope
@@ -2659,9 +2660,10 @@ function normalizeConversations(data) {
     const name = String(c.name || "").trim();
     const summary = String(c.summary || "").trim();
     const updatedAt = Date.parse(c.updated_at || c.created_at || "") || 0;
+    // v1.6.0: the uuid first - project search filters on it.
     const project =
-      (c.project && (c.project.uuid || c.project.name)) ||
       c.project_uuid ||
+      (c.project && (c.project.uuid || c.project.name)) ||
       null;
     list.push({
       uuid: String(uuid),
@@ -2793,6 +2795,77 @@ async function loadConversations(force) {
       ? "not_signed_in"
       : (lastStatus ? `convos_http_${lastStatus}` : "no_convos_response")
   };
+}
+
+/* v1.6.0 - the chats of ONE project, for the search button in a project
+   chat's header. Two sources, best first:
+     1. GET /api/organizations/{org}/projects/{uuid}/conversations - what the
+        project page itself lists. Paged like chat_conversations.
+     2. The account-wide list (loadConversations), filtered by project uuid -
+        in case (1) is refused, moves, or comes back empty while (2) has some.
+   Whichever finds more wins. Cached per project for CONVOS_TTL_MS. */
+const projectConvosCache = new Map();   // projectUuid -> { list, at, source }
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+async function fetchProjectConvos(orgId, projectUuid) {
+  const base = `https://claude.ai/api/organizations/${orgId}/projects/${projectUuid}/conversations`;
+  const seen = new Set();
+  const all = [];
+  for (let page = 0; page < CONVOS_MAX_PAGES && all.length < CONVOS_MAX; page++) {
+    let resp;
+    try {
+      resp = await ctxFetch(`${base}?limit=${CONVOS_PAGE}&offset=${page * CONVOS_PAGE}`, {
+        credentials: "include",
+        headers: { accept: "application/json", "X-Organization-UUID": orgId }
+      });
+    } catch (_) { break; }
+    if (!resp.ok) { if (page === 0) return { status: resp.status }; break; }
+    let data = null;
+    try { data = await resp.json(); } catch (_) { break; }
+    const list = normalizeConversations(data);
+    if (!list) { if (page === 0) return { status: "not_a_list" }; break; }
+    let added = 0;
+    for (const c of list) {
+      if (seen.has(c.uuid)) continue;
+      seen.add(c.uuid);
+      c.project = c.project || projectUuid;
+      all.push(c);
+      added++;
+    }
+    if (added === 0 || list.length < CONVOS_PAGE) break;   // last page, or offset ignored
+  }
+  all.sort((a, b) => b.updatedAt - a.updatedAt);
+  return { list: all };
+}
+
+async function loadProjectConversations(projectUuid, force) {
+  if (!projectUuid || !UUID_RE.test(projectUuid)) return { ok: false, error: "bad_project" };
+  const hit = projectConvosCache.get(projectUuid);
+  if (!force && hit && Date.now() - hit.at < CONVOS_TTL_MS) {
+    return { ok: true, conversations: hit.list, source: hit.source, cached: true };
+  }
+
+  let direct = null, lastError = null;
+  const orgId = (await getActiveOrgFromCookie()) || (await getOrgId().catch(() => null));
+  if (orgId) {
+    const r = await fetchProjectConvos(orgId, projectUuid).catch(() => null);
+    if (r && r.list) direct = r.list;
+    else if (r) lastError = `project_http_${r.status}`;
+  }
+
+  let filtered = null;
+  if (!direct || direct.length === 0) {
+    const all = await loadConversations(!!force).catch(() => null);
+    if (all && all.ok) filtered = all.conversations.filter((c) => c.project === projectUuid);
+    else if (all && all.error) lastError = all.error;
+  }
+
+  const useDirect = direct && (!filtered || direct.length >= filtered.length);
+  const list = useDirect ? direct : filtered;
+  if (!list) return { ok: false, error: lastError || "project_convos_failed" };
+  const source = useDirect ? "project" : "filtered";
+  projectConvosCache.set(projectUuid, { list, at: Date.now(), source });
+  return { ok: true, conversations: list, source };
 }
 
 // ---- deep scan: message text -------------------------------------------
@@ -3209,6 +3282,18 @@ function handleMessage(msg, _sender, sendResponse) {
         sendResponse(await loadProjects(!!msg.force));
       } catch (err) {
         sendResponse({ ok: false, error: (err && err.message) || "projects_failed" });
+      }
+    })();
+    return true;
+  }
+
+  // v1.6.0: one project's chats, for the project header search.
+  if (msg.type === "get-project-conversations") {
+    (async () => {
+      try {
+        sendResponse(await loadProjectConversations(String(msg.projectUuid || ""), !!msg.force));
+      } catch (err) {
+        sendResponse({ ok: false, error: (err && err.message) || "project_convos_failed" });
       }
     })();
     return true;
