@@ -191,22 +191,67 @@
   // `7d_oi` and `overage` are deliberately not forwarded: the former is scoped
   // to whichever model served the request and the stream never says which, and
   // the latter is extra-usage spend, which a Free account cannot have.
+  /* The 5-hour / 7-day windows inside a reply's message_limit data.
+     v1.6.2: tolerant of shape changes. Free accounts get usage from nowhere
+     else, so a renamed key here silently stops the meter (a user report:
+     nothing updated after one good day). Accepted now:
+       - the container as `windows`, `rate_limit_windows` or `limit_windows`,
+         as an object keyed by window or as an array of windows;
+       - window keys "5h" / "five_hour" / "session" and "7d" / "seven_day" /
+         "weekly" (an array item names its window in window/type/kind/name/id);
+       - utilization as a number or a numeric string (a 0-1 fraction, as it
+         has always been on this stream); if only a 0-100 `percent` /
+         `percentage` is given, it is divided by 100 so the rest of the
+         pipeline still receives a fraction.
+     Anything that still doesn't fit is reported once per page by
+     reportUnreadLimit(). */
+  const WIN_KEYS = {
+    "5h": "5h", "five_hour": "5h", "fivehour": "5h", "session": "5h", "5_hour": "5h",
+    "7d": "7d", "seven_day": "7d", "sevenday": "7d", "weekly": "7d", "7_day": "7d", "week": "7d"
+  };
+  function winKey(k) {
+    return typeof k === "string" ? WIN_KEYS[k.toLowerCase().replace(/[\s-]/g, "_")] || null : null;
+  }
+  function numOrNull(v) {
+    if (typeof v === "number" && isFinite(v)) return v;
+    if (typeof v === "string" && v.trim() !== "" && isFinite(Number(v))) return Number(v);
+    return null;
+  }
+  function readWin(win) {
+    if (!win || typeof win !== "object") return null;
+    let u = numOrNull(win.utilization);
+    if (u == null) { const pct = numOrNull(win.percent != null ? win.percent : win.percentage); if (pct != null) u = pct / 100; }
+    if (u == null) return null;
+    return {
+      utilization: u,
+      resets_at: win.resets_at || win.resetsAt || win.reset_at || null,
+      status: typeof win.status === "string" ? win.status : null
+    };
+  }
+  function windowsFrom(w) {
+    if (!w || typeof w !== "object") return null;
+    const out = {};
+    if (Array.isArray(w)) {
+      for (const item of w) {
+        if (!item || typeof item !== "object") continue;
+        const k = winKey(item.window || item.type || item.kind || item.name || item.id);
+        const r = k && readWin(item);
+        if (r && !out[k]) out[k] = r;
+      }
+    } else {
+      for (const key of Object.keys(w)) {
+        const k = winKey(key);
+        const r = k && readWin(w[key]);
+        if (r && !out[k]) out[k] = r;
+      }
+    }
+    return Object.keys(out).length ? out : null;
+  }
   function findWindows(obj, depth = 0) {
     if (!obj || typeof obj !== "object" || depth > 6) return null;
-    const w = obj.windows;
-    if (w && typeof w === "object" && (w["5h"] || w["7d"])) {
-      const out = {};
-      for (const key of ["5h", "7d"]) {
-        const win = w[key];
-        if (!win || typeof win !== "object") continue;
-        if (typeof win.utilization !== "number") continue;
-        out[key] = {
-          utilization: win.utilization,
-          resets_at: win.resets_at,
-          status: typeof win.status === "string" ? win.status : null
-        };
-      }
-      if (Object.keys(out).length) return out;
+    for (const c of ["windows", "rate_limit_windows", "limit_windows"]) {
+      const r = windowsFrom(obj[c]);
+      if (r) return r;
     }
     for (const k of Object.keys(obj)) {
       const v = obj[k];
@@ -216,6 +261,33 @@
       }
     }
     return null;
+  }
+
+  // v1.6.2: limit data we could not read, said once per page in the claude.ai
+  // tab's console - no debug switch needed - with the SHAPE only (keys and
+  // value types, never the values), so a user can copy one line to us.
+  // Only data that clearly MEANT to carry windows: paid accounts' limit
+  // events carry none, and must not trigger the report.
+  function hasWindowishKey(obj, depth) {
+    if (!obj || typeof obj !== "object" || depth > 5) return false;
+    for (const k of Object.keys(obj)) {
+      if (/window|five_hour|seven_day/i.test(k) && obj[k] && typeof obj[k] === "object") return true;
+      if (obj[k] && typeof obj[k] === "object" && hasWindowishKey(obj[k], depth + 1)) return true;
+    }
+    return false;
+  }
+  let unreadLimitReported = false;
+  function shapeOf(v, depth) {
+    if (v == null) return String(v);
+    if (Array.isArray(v)) return v.length ? "[" + shapeOf(v[0], depth + 1) + (v.length > 1 ? ", ...x" + v.length : "") + "]" : "[]";
+    if (typeof v !== "object") return typeof v;
+    if (depth > 3) return "{...}";
+    return "{" + Object.keys(v).slice(0, 14).map((k) => k + ": " + shapeOf(v[k], depth + 1)).join(", ") + "}";
+  }
+  function reportUnreadLimit(obj) {
+    if (unreadLimitReported) return;
+    unreadLimitReported = true;
+    try { console.info("[Claude Usage Meter] limit data in an unread format - please send this line to the developer:", shapeOf(obj, 0)); } catch (_) {}
   }
 
   function inspectJsonChunk(jsonStr, orgId) {
@@ -228,6 +300,7 @@
       // (a) The object explicitly references message_limit
       // (b) The object has a remaining-messages-shaped number somewhere
       const windows = findWindows(obj);
+      if (!windows && obj && hasWindowishKey(obj, 0)) reportUnreadLimit(obj);
       if (looksLikeMessageLimit(obj) || findRemaining(obj) != null || windows) {
         const remaining = findRemaining(obj);
         const resetsAt = findResetAt(obj);

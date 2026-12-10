@@ -1,0 +1,18 @@
+<!DOCTYPE html><html><body style="margin:0;font-family:sans-serif;background:#1f1e1d;color:#ddd">
+<div id="new"><main style="padding:90px 200px">
+  <h1 style="text-align:center;font-weight:400">Coffee and Claude time?</h1>
+  <div id="stack" style="display:flex;flex-direction:column;gap:8px">
+    <div id="new-box" style="border:1px solid #555;border-radius:20px;padding:16px">
+      <div data-testid="chat-input" contenteditable="true" style="min-height:50px"></div>
+      <div style="display:flex;justify-content:space-between"><button aria-label="Add">+</button><div><button>mic</button></div></div>
+    </div>
+    <div id="row" style="display:flex;align-items:center;gap:12px;padding:0 16px">
+      <div id="picker" style="margin-right:auto"><button id="pbtn">Project ⌄</button></div>
+      <div><button data-testid="model-selector-dropdown">Fable 5.2 Medium</button></div>
+      <button>Auto</button>
+    </div>
+  </div></main></div>
+<script>
+  window.pickProject = (name) => { document.getElementById('picker').innerHTML = '<div style="background:#2b2a28;border-radius:8px;padding:6px 10px;display:inline-flex;gap:8px"><span>' + name + '</span><button aria-label="Remove">×</button></div>'; };
+  window.clearProject = () => { document.getElementById('picker').innerHTML = '<button>Project ⌄</button>'; };
+</script></body></html>

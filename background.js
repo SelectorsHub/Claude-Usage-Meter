@@ -1,4 +1,8 @@
 // background.js (service worker, v1.21)
+// - v1.6.2: FREE PLAN LOCKOUT. The per-minute Free refresh (applyUnmetered)
+//   now honours the session lock, so a locked-out Free account shows Session
+//   100% with its reset time instead of "waiting..." beside "0 left". A "0
+//   left" whose reset has passed is cleared.
 // - v1.5.7: EXTRA USAGE reads the newer `spend` object first (parseSpend),
 //   falling back to `extra_usage`. LIMIT-RESET ALERT: one desktop notification
 //   when a session or weekly limit that had reached RESET_ALERT_MIN_PEAK %
@@ -1535,6 +1539,29 @@ async function applyUnmetered(orgId) {
   usage.extra = TEST_BUILD ? testExtra() : null;   // REVERT: null
   usage.weeklyByFamily = usage.weekly ? { generic: usage.weekly } : {};
   usage.forecast = null;
+
+  /* v1.6.2 - the lockout pin, on Free too. applyMessageLimit() pins Session
+     at 100% until the reset when Claude says the limit is reached - but this
+     function, which runs on every poll (each minute) for a Free account,
+     rebuilt Session from the reply snapshot alone and dropped the pin. A
+     locked-out Free user then saw "Session - waiting..." next to "0 left"
+     until the lockout ended. Honour the lock here exactly as applyUsage()
+     does on paid plans. */
+  const lock = await getSessionLock();
+  if (lock && lock.until && lock.until > Date.now()) {
+    const cur = usage.session;
+    if (!cur || cur.percent == null || cur.percent < 100) {
+      usage.session = { percent: 100, resetsAt: lock.until };
+    }
+  } else if (lock) {
+    await setSessionLock(null);
+  }
+  // A "0 left" whose reset time has passed is not news any more.
+  if (usage.messagesResetAt && usage.messagesResetAt <= Date.now()) {
+    usage.messagesRemaining = null;
+    usage.messagesResetAt = null;
+  }
+
   usage.unmetered = true;      // the strip's cue to explain rather than show "—"
   usage.updatedAt = Date.now();
   await saveUsage(usage);

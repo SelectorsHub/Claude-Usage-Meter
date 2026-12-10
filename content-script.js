@@ -1,4 +1,18 @@
 // content-script.js (isolated world, v1.29)
+// - v1.6.3: WHAT'S NEW, AGAIN. The v1.4.9 card announces 1.6.3 to updating
+//   users (never fresh installs): project search, projects with history,
+//   reset alerts. "Try it" pulses the Projects button. Anyone who hasn't
+//   supported gets a one-line founder note and a "Support" button
+//   (utm_content=whatsnew); showing it restarts the Support card's 30-day
+//   clock. Never on the same day as another card.
+// - v1.6.1: PROJECT CHIP RECENTS. Picking a project with claude.ai's own
+//   "Project" picker on the new-chat screen only adds a chip; the meter now
+//   lists that project's latest chats under the chat box, with a link to the
+//   project (ensureChipRecents). Same switch as the Projects button.
+// - v1.6.1: PROJECTS BUTTON IN THE NEW LAYOUT. With neither the Chat/Cowork
+//   switch nor the + button's test id on the page (new chat screen of
+//   claude.ai's new layout), it now sits just before the model picker
+//   (findProjectsSpotByModel). Overlap probe ignores 1px screen-reader text.
 // - v1.6.0 (fix): PROJECTS BUTTON vs DISCLAIMER. Where claude.ai centres
 //   "Claude is AI..." in the row under the chat box, the Projects button
 //   packs left, then goes icon-only, then hides - whatever first clears it
@@ -952,8 +966,9 @@
   const DONATE_LINK = "https://buy.stripe.com/bJefZi0yR5Gh41pfzS0kE1a";
   // Stripe Payment Links pass utm_* through to the payment's metadata, so the
   // dashboard shows which surface each contribution came from.
-  function supportUrl(medium) {
-    return DONATE_LINK + "?utm_source=claude-usage-meter&utm_medium=" + medium + "&utm_campaign=support";
+  function supportUrl(medium, content) {
+    return DONATE_LINK + "?utm_source=claude-usage-meter&utm_medium=" + medium + "&utm_campaign=support" +
+      (content ? "&utm_content=" + encodeURIComponent(content) : "");
   }
   const DONATE_COOLDOWN = 30 * 24 * 60 * 60 * 1000; // 30 days in milliseconds
   const CHROME_REVIEW_URL = "https://chromewebstore.google.com/detail/claude-usage-meter/kgpahkcgadpnklinijdojapiadnfelae/reviews";
@@ -3260,10 +3275,10 @@
   let supportNudgeKey = null;
   let supportNudgeFollow = null;
 
-  function openSupport(medium) {
+  function openSupport(medium, content) {
     supported = true;
     try { chrome.storage.local.set({ [DONATE_KEY]: Date.now() }); } catch (_) {}
-    try { window.open(supportUrl(medium), "_blank", "noopener"); } catch (_) {}
+    try { window.open(supportUrl(medium, content), "_blank", "noopener"); } catch (_) {}
   }
 
   function supportNudgeDue() {
@@ -3576,7 +3591,18 @@
   //   "1.5.3": { items: ["c.wn.item153a_html"], rows: ["sp-...-row"] },
   // v1.5.5: items hold translation KEYS (ending in _html; they may carry
   // markup), translated when the card renders. Add each key to the strings.
-  const WHATS_NEW = {};
+  // v1.6.3: back in use. Three highlights, plus (for anyone who hasn't
+  // supported yet) a one-line founder note and a Support button - the gear
+  // menu's Donate row is almost never opened, and right after "here's what I
+  // built for you" is the fairest moment to ask. `show` names what "Try it"
+  // points at when the news isn't a settings row (rows: [] -> no gear menu).
+  const WHATS_NEW = {
+    "1.6.3": {
+      items: ["c.wn.item163search_html", "c.wn.item163projects_html", "c.wn.item163reset_html"],
+      rows: [],
+      show: "projects"
+    }
+  };
   const WN_PENDING_KEY = "whats_new_pending";
   const WN_SEEN_KEY = "whats_new_seen";
   const WN_FROM_KEY = "whats_new_from";
@@ -3596,11 +3622,13 @@
       .sort((a, b) => vcmp(b, a));
     if (!vs.length) return null;
     const items = [], rows = [];
+    let show = null;
     for (const v of vs) {
       for (const t of WHATS_NEW[v].items) if (items.length < 4) items.push(t);
       for (const r of WHATS_NEW[v].rows) if (!rows.includes(r)) rows.push(r);
+      if (!show && WHATS_NEW[v].show) show = WHATS_NEW[v].show;
     }
-    return { title: tx("c.wn.title"), items, rows };
+    return { title: tx("c.wn.title"), items, rows, show };
   }
   let wnPending = null;     // version string waiting to be announced
   let wnSeen = null;        // last version announced
@@ -3619,8 +3647,18 @@
     });
   } catch (_) { wnLoaded = true; }
 
+  // v1.6.3: never on the same day as another card - if the rating, share,
+  // support, tools or "Now available" card showed in the last 24 h, wait.
+  const WN_SAME_DAY_GAP = RATE_TEST ? 60 * 1000 : DAY_MS;
+  function anotherCardRecently() {
+    const now = Date.now();
+    for (const at of [nudgeAt, shareNudgeAt, supportNudgeAt, toolsNudgeAt, mpShownAt]) {
+      if (at && now - at < WN_SAME_DAY_GAP) return true;
+    }
+    return false;
+  }
   function whatsNewDue() {
-    return !!(tipsOn && wnLoaded && wnPending && wnSeen !== wnPending && whatsNewEntry());
+    return !!(tipsOn && wnLoaded && wnPending && wnSeen !== wnPending && whatsNewEntry() && !anotherCardRecently());
   }
   function scheduleWhatsNew() {
     if (wnTimer || whatsNewEl || !whatsNewDue()) return;
@@ -3649,10 +3687,18 @@
     const gear = root && root.querySelector('[data-cut="settings"]');
     if (!gear || !gear.getClientRects().length) return;
     const entry = whatsNewEntry();
+    const askSupport = !supported;     // v1.6.3: never ask someone who already gave
 
     // Stamp first: one showing per version, across every tab.
     wnSeen = wnPending;
     try { chrome.storage.local.set({ [WN_SEEN_KEY]: wnSeen }); } catch (_) {}
+    // v1.6.3: a card that asks for support counts as the Support card's
+    // showing, so its own 30-day clock restarts and nobody is asked twice in
+    // a week. (Not counted towards its lifetime cap - this card asks quietly.)
+    if (askSupport) {
+      supportNudgeAt = Date.now();
+      try { chrome.storage.local.set({ [SUPPORT_NUDGE_KEY]: supportNudgeAt }); } catch (_) {}
+    }
 
     const el = document.createElement("div");
     el.className = "cut-rate-nudge cut-wn-nudge";
@@ -3663,10 +3709,14 @@
       <button class="cut-nudge-x" type="button" data-cut="wn-close" aria-label="${txh("c.common.close")}">×</button>
       <div class="cut-nudge-title">${I18N.esc(entry.title)}</div>
       <ul class="cut-wn-list">${entry.items.map((t) => `<li>${tx(t)}</li>`).join("")}</ul>
-      <div class="cut-nudge-body">${entry.items.length > 1 ? txh("c.wn.bodyMany") : txh("c.wn.bodyOne")}</div>
+      ${entry.rows.length
+        ? `<div class="cut-nudge-body">${entry.items.length > 1 ? txh("c.wn.bodyMany") : txh("c.wn.bodyOne")}</div>`
+        : askSupport ? `<div class="cut-nudge-body cut-wn-support-note">${txh("c.wn.supportNote")}</div>` : ""}
       <div class="cut-nudge-actions">
-        <button class="cut-nudge-cta" type="button" data-cut="wn-go">${txh("c.wn.showMe")}</button>
-        <button class="cut-nudge-later" type="button" data-cut="wn-close">${txh("c.common.gotIt")}</button>
+        <button class="cut-nudge-cta" type="button" data-cut="wn-go">${entry.rows.length ? txh("c.wn.showMe") : txh("c.wn.tryIt")}</button>
+        ${askSupport
+          ? `<button class="cut-nudge-later cut-wn-support" type="button" data-cut="wn-support">☕ ${txh("c.wn.support")}</button>`
+          : `<button class="cut-nudge-later" type="button" data-cut="wn-close">${txh("c.common.gotIt")}</button>`}
       </div>`;
     whatsNewEl = el;
     document.body.appendChild(el);
@@ -3682,7 +3732,12 @@
       ev.stopPropagation();
       const t = ev.target.closest("[data-cut]");
       const what = t && t.getAttribute("data-cut");
-      if (what === "wn-go") { closeWhatsNew(root); showWhatsNewRows(root, entry.rows); }
+      if (what === "wn-go") {
+        closeWhatsNew(root);
+        if (entry.rows.length) showWhatsNewRows(root, entry.rows);
+        else showWhatsNewTarget(entry.show);
+      }
+      else if (what === "wn-support") { closeWhatsNew(root); openSupport("whatsnew-card", "whatsnew"); }
       else if (what === "wn-close") closeWhatsNew(root);
     });
     wnOutside = (ev) => {
@@ -3729,6 +3784,26 @@
       setTimeout(() => row.classList.remove("cut-sp-flash"), 2400);
     }
     if (first) first.scrollIntoView({ block: "nearest" });
+  }
+  // v1.6.3: "Try it" for news that lives on the page rather than in the
+  // gear menu: point at it with a short pulse. Our Projects button (under the
+  // chat box) is the way in to both project features; if it isn't on this
+  // page, the header's project search button is; failing both, the gear menu.
+  function showWhatsNewTarget(show) {
+    let el = null;
+    if (show === "projects") {
+      el = document.getElementById(PROJ_BTN_ID) || document.getElementById(PS_BTN_ID);
+    }
+    if (!el || !el.getClientRects().length) {
+      const root = document.getElementById(OVERLAY_ID);
+      if (root && !settingsPopOpen) openSettingsPop(root);
+      return;
+    }
+    el.scrollIntoView({ block: "nearest" });
+    el.classList.remove("cut-wn-point");
+    void el.offsetWidth;
+    el.classList.add("cut-wn-point");
+    setTimeout(() => el.classList.remove("cut-wn-point"), 3200);
   }
   function showWhatsNewRows(root, rows) {
     if (!settingsPopOpen) openSettingsPop(root);
@@ -5129,7 +5204,8 @@
           if (el.closest && el.closest("[id^='cut-'], [class^='cut-'], [class*=' cut-']")) continue;
           if (!ownText(el) || !isShown(el)) continue;
           const r = ownTextRect(el);
-          if (r) out.push({ el, r });
+          // screen-reader-only labels are 1px boxes: not something you can see
+          if (r && r.right - r.left >= 4 && r.bottom - r.top >= 6) out.push({ el, r });
         }
       }
     } finally {
@@ -6174,6 +6250,40 @@
 
   // ---- anchor + button ---------------------------------------------------
 
+  /* v1.6.1 - the new layout (new chat screen): the + moved inside the chat box
+     without its old test id, the Chat/Cowork switch is gone, and the row under
+     the box holds claude.ai's own "Project" picker and the model picker. So
+     with neither of the older anchors, sit just BEFORE the model picker - the
+     one control in that row with a stable test id (the tracker keys on it too).
+     The row can be outside the composer wrapper here, so instead of "inside
+     the wrapper" it must be close to it: under a shared ancestor a few levels
+     up, and starting within a short distance below (or inside) the box. */
+  function findProjectsSpotByModel() {
+    const model = firstShown('[data-testid="model-selector-dropdown"]');
+    if (!model) return null;
+    let node = model;
+    // the picker's own wrapper, if it is a one-child box around it
+    while (node.parentElement && node.parentElement.children.length === 1 &&
+           !node.parentElement.matches("fieldset, form, main")) node = node.parentElement;
+    for (let i = 0; i < 4 && node.parentElement; i++) {
+      let display = "";
+      try { display = getComputedStyle(node.parentElement).display; } catch (_) {}
+      if (display !== "contents") break;
+      node = node.parentElement;
+    }
+    const row = node.parentElement;
+    if (!row || !isShown(row)) return null;
+    const target = findMountTarget();
+    const composer = target ? target.wrapper : null;
+    if (!composer) return null;
+    let shared = composer;
+    for (let i = 0; i < 4 && shared.parentElement && !shared.contains(row); i++) shared = shared.parentElement;
+    if (!shared.contains(row)) return null;
+    const cr = composer.getBoundingClientRect(), rr = row.getBoundingClientRect();
+    if (rr.top < cr.top - 4 || rr.top > cr.bottom + 120) return null;
+    return { row, after: null, before: node, composer };
+  }
+
   function findProjectsSpot() {
     const seg = firstShown('[data-surface-segment="cowork"]', "[data-surface-segment]");
     let node =
@@ -6181,11 +6291,13 @@
         (seg.closest('[data-cds="SegmentedControl"]') || seg.closest('[role="radiogroup"]'))) ||
       null;
 
+    let viaAttach = false;
     if (!node) {
       const attach = firstShown('[data-testid="chat-input-attach"]');
       node = attach ? attach.closest("div") : null;
+      viaAttach = !!node;
     }
-    if (!node || node.offsetParent === null || !isShown(node)) return null;
+    if (!node || node.offsetParent === null || !isShown(node)) return findProjectsSpotByModel();
 
     // display:contents wrappers are not boxes — inserting beside the control
     // inside one still works, but climbing to the real flex row keeps us out of
@@ -6198,6 +6310,19 @@
     }
     const row = node.parentElement;
     if (!row) return null;
+
+    // v1.6.1: in the new layout the + lives INSIDE the chat box, in a slot
+    // sized for the + alone - a button put beside it is squeezed out of view
+    // (seen on a real account: present, "visible", not on screen). There the
+    // model picker sits in its own row under the box; when it is not in the
+    // +'s row, use the spot before the model picker instead.
+    if (viaAttach) {
+      const model = firstShown('[data-testid="model-selector-dropdown"]');
+      if (model && !row.contains(model)) {
+        const byModel = findProjectsSpotByModel();
+        if (byModel) return byModel;
+      }
+    }
 
     // Sanity check: the row must belong to the composer, not to some other
     // radiogroup elsewhere on the page.
@@ -6217,7 +6342,152 @@
     );
   }
 
+
+  /* ===== v1.6.1: recent chats for claude.ai's own project chip =====
+     On the new-chat screen claude.ai has its own "Project" picker. Choosing a
+     project there only puts a chip ("<Project> x") under the chat box - unlike
+     our Projects button, which opens the project page with its history. So
+     when that chip shows a project, list the project's latest chats under the
+     chat box, with a link to the whole project.
+
+     The chip is recognised by its TEXT: a visible text node, in the rows right
+     under the chat box, that is exactly the name of one of your projects (the
+     list our Projects button already loads). No class names. New-chat page
+     only - a project page lists its own history. Same switch as the Projects
+     button. Chip gone or changed -> the list follows. */
+  const CR_ID = "cut-chip-recents";
+  const CR_ROWS = 5;
+  const cr = { uuid: null, name: "", list: null, error: null, loading: false, at: 0 };
+
+  function isNewChatPage() {
+    const p = location.pathname.replace(/\/+$/, "");
+    return p === "/new" || p === "";
+  }
+
+  function findProjectChip() {
+    if (!projectsList || !projectsList.length) return null;
+    const target = findMountTarget();
+    const composer = target ? target.wrapper : null;
+    if (!composer) return null;
+    let scope = composer;
+    for (let i = 0; i < 3 && scope.parentElement && scope.parentElement !== document.body; i++) scope = scope.parentElement;
+    const byName = new Map();
+    for (const p of projectsList) if (p && p.name && p.uuid) byName.set(p.name.trim(), p);
+    const cBottom = composer.getBoundingClientRect().bottom;
+    const walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT);
+    let n, seen = 0;
+    while ((n = walker.nextNode()) && seen++ < 400) {
+      const text = n.nodeValue.trim();
+      if (!text || !byName.has(text)) continue;
+      const el = n.parentElement;
+      if (!el || composer.contains(el)) continue;                  // not inside the chat box
+      if (el.closest("[id^='cut-'], [class^='cut-'], [class*=' cut-'], nav, aside, [role='menu'], [role='listbox'], [role='dialog']")) continue;
+      if (!isShown(el)) continue;
+      const r = el.getBoundingClientRect();
+      if (r.top < cBottom - 4 || r.top > cBottom + 90) continue;    // the row(s) right under the box
+      // the block under the stack that holds the chip: our list goes after it
+      let row = el;
+      while (row.parentElement && !row.parentElement.contains(composer)) row = row.parentElement;
+      if (!row.parentElement) continue;
+      return { project: byName.get(text), row };
+    }
+    return null;
+  }
+
+  function loadChipRecents(force) {
+    if (cr.loading || !cr.uuid) return;
+    if (!force && cr.list && Date.now() - cr.at < CS_FRESH_MS) return;
+    cr.loading = true;
+    const want = cr.uuid;
+    try {
+      chrome.runtime.sendMessage({ type: "get-project-conversations", projectUuid: want, force: !!force }, (resp) => {
+        void chrome.runtime.lastError;
+        cr.loading = false;
+        if (want !== cr.uuid) return;
+        if (resp && resp.ok) {
+          cr.list = Array.isArray(resp.conversations) ? resp.conversations : [];
+          cr.error = null;
+          cr.at = Date.now();
+        } else {
+          cr.error = (resp && resp.error) || "unavailable";
+        }
+        renderChipRecents();
+      });
+    } catch (_) {
+      cr.loading = false;
+      cr.error = "unavailable";
+      renderChipRecents();
+    }
+  }
+
+  function renderChipRecents() {
+    const box = document.getElementById(CR_ID);
+    if (!box) return;
+    box.classList.toggle("cut-theme-dark", detectClaudeTheme() === "dark");
+    box.textContent = "";
+    const head = document.createElement("div");
+    head.className = "cut-cr-head";
+    const title = document.createElement("span");
+    title.textContent = tx("d.chipr.title", { project: cr.name });
+    const all = document.createElement("a");
+    all.className = "cut-cr-all";
+    all.href = projectHref(cr.uuid);
+    all.textContent = tx("d.chipr.all");
+    head.appendChild(title);
+    head.appendChild(all);
+    box.appendChild(head);
+
+    const note = (t) => { const d = document.createElement("div"); d.className = "cut-cr-note"; d.textContent = t; box.appendChild(d); };
+    if (cr.error && !cr.list) return note(cr.error === "not_signed_in" ? tx("d.cs.err.signedOut") : tx("d.cs.err.load"));
+    if (!cr.list) return note(tx("d.cs.searching"));
+    if (!cr.list.length) return note(tx("d.ps.empty"));
+    for (const c of cr.list.slice(0, CR_ROWS)) {
+      const a = document.createElement("a");
+      a.className = "cut-cr-row";
+      a.href = chatHref(c.uuid);
+      const name = document.createElement("span");
+      name.className = "cut-cr-name";
+      name.textContent = c.name || tx("bg.untitledChat");
+      const when = document.createElement("span");
+      when.className = "cut-cr-when";
+      when.textContent = csWhen(c.updatedAt);
+      a.appendChild(name);
+      a.appendChild(when);
+      box.appendChild(a);
+    }
+  }
+
+  function ensureChipRecents() {
+    let box = document.getElementById(CR_ID);
+    if (!projectsEnabled || !projectsSettingsKnown || !isNewChatPage()) {
+      if (box) box.remove();
+      return;
+    }
+    if (!projectsList) requestProjects(false);       // names to recognise the chip by
+    const chip = findProjectChip();
+    if (!chip) {
+      if (box) box.remove();
+      return;
+    }
+    if (chip.project.uuid !== cr.uuid) {
+      cr.uuid = chip.project.uuid;
+      cr.list = null; cr.error = null; cr.at = 0;
+    }
+    cr.name = chip.project.name;
+    if (!box) {
+      box = document.createElement("div");
+      box.id = CR_ID;
+      box.className = "cut-cr";
+    }
+    if (box.previousElementSibling !== chip.row || box.parentElement !== chip.row.parentElement) {
+      chip.row.parentElement.insertBefore(box, chip.row.nextSibling);
+      renderChipRecents();
+    }
+    loadChipRecents(false);
+  }
+
   function ensureProjectsButton() {
+    ensureChipRecents();   // v1.6.1: recents for claude.ai's own project chip
     const existing = document.getElementById(PROJ_BTN_ID);
 
     if (!projectsEnabled) {
@@ -6237,9 +6507,10 @@
       // our button drifted or was orphaned, put it back where it belongs; if
       // it's already right, touch nothing — a needless move would feed the
       // MutationObserver that brought us here.
-      if (existing.parentElement !== spot.row || existing.previousElementSibling !== spot.after) {
-        spot.row.insertBefore(existing, spot.after.nextSibling);
-      }
+      const placed = spot.before
+        ? existing.parentElement === spot.row && existing.nextElementSibling === spot.before
+        : existing.parentElement === spot.row && existing.previousElementSibling === spot.after;
+      if (!placed) spot.row.insertBefore(existing, spot.before || spot.after.nextSibling);
       observeProjFit(spot.composer);
       applyProjFit(spot.composer);   // v1.6.0: also re-checks the disclaimer overlap
       return;
@@ -6271,8 +6542,19 @@
       else openProjectsPop();
     });
 
+    // v1.6.1: the meter's mark as a small badge on the folder, so next to
+    // claude.ai's own "Project" picker it's clear at a glance which is ours.
+    const ico = btn.querySelector(".cut-proj-ico");
+    const mark = ico && meterLogoNode(11, "cut-proj-badge-logo");
+    if (mark) {
+      const badge = document.createElement("span");
+      badge.className = "cut-proj-badge";
+      badge.appendChild(mark);
+      ico.appendChild(badge);
+    }
+
     applyTheme(btn);
-    spot.row.insertBefore(btn, spot.after.nextSibling);
+    spot.row.insertBefore(btn, spot.before || spot.after.nextSibling);
     observeProjFit(spot.composer);
     applyProjFit(spot.composer);
   }
@@ -6424,7 +6706,14 @@
     brand.appendChild(brandText);
     brand.appendChild(brandBtn);
 
+    // v1.6.1: why use this rather than claude.ai's own "Project" picker -
+    // that one only tags the new chat; this one opens the project's history.
+    const info = document.createElement("div");
+    info.className = "cut-proj-info";
+    info.textContent = tx("d.proj.info");
+
     pop.appendChild(head);
+    pop.appendChild(info);
     pop.appendChild(list);
     pop.appendChild(foot);
     pop.appendChild(brand);

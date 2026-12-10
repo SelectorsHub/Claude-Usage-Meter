@@ -3012,7 +3012,7 @@
 .cut-settings-pop-portal.cut-sp-has-more .cut-sp-fade { opacity: 1; }
 
 /* v1.4.9: What's new card (reuses the .cut-rate-nudge look). */
-.cut-wn-nudge .cut-wn-list { margin: 6px 0 6px 18px; padding: 0; font-size: 13px; line-height: 1.45; }
+.cut-wn-nudge .cut-wn-list { margin: 6px 0 6px 0; padding: 0; list-style: none; font-size: 13px; line-height: 1.45; }  /* v1.6.3: items lead with an emoji */
 .cut-wn-nudge .cut-wn-list li { margin: 2px 0; }
 .cut-wn-nudge .cut-wn-list b { font-weight: 600; }
 
@@ -3153,3 +3153,75 @@
 /* v1.6.0 - Projects button vs claude.ai's centred disclaimer: see clearProjOverlap(). */
 #cut-projects-btn.cut-proj-pack { margin-right: auto; }
 #cut-projects-btn.cut-proj-clash { visibility: hidden; pointer-events: none; }
+
+/* ===== v1.6.1 — recent chats for claude.ai's project chip (new-chat screen) =====
+   Sits in claude.ai's column under the chat box, so it follows its width and
+   reads like the project page's own "Recents" list. */
+.cut-cr {
+  margin: 18px 4px 0;
+  font: 400 14px/1.4 inherit;
+  color: rgba(28, 25, 23, 0.9);
+}
+.cut-cr.cut-theme-dark { color: rgba(255, 255, 255, 0.88); }
+.cut-cr-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 2px 6px;
+  font-size: 13px;
+  opacity: 0.62;
+}
+.cut-cr-all { color: inherit; text-decoration: none; white-space: nowrap; }
+.cut-cr-all:hover { color: #d97757; text-decoration: underline; opacity: 1; }
+.cut-cr-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 2px;
+  border-top: 1px solid rgba(28, 25, 23, 0.1);
+  color: inherit;
+  text-decoration: none;
+}
+.cut-cr.cut-theme-dark .cut-cr-row { border-top-color: rgba(255, 255, 255, 0.09); }
+.cut-cr-row:hover .cut-cr-name { color: #d97757; }
+.cut-cr-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cut-cr-when { flex: 0 0 auto; font-size: 12.5px; opacity: 0.55; }
+.cut-cr-note { padding: 10px 2px; font-size: 13px; opacity: 0.6; border-top: 1px solid rgba(127, 127, 127, 0.15); }
+
+/* v1.6.1 — one line under the search box saying what this menu gives you. */
+.cut-proj-info { flex: 0 0 auto; padding: 6px 4px 2px; font-size: 11.5px; line-height: 1.35; opacity: 0.62; }
+
+/* v1.6.1 — the meter's mark badged on the Projects folder (bottom-right),
+   on a disc of the page colour so it reads on top of the folder outline.
+   Selectors carry the svg element so they outrank the older
+   "#cut-projects-btn .cut-proj-ico svg { 15px }" rule. */
+#cut-projects-btn .cut-proj-ico { position: relative; margin-right: 3px; }
+#cut-projects-btn .cut-proj-ico .cut-proj-badge {
+  position: absolute;
+  right: -5px;
+  bottom: -4px;
+  width: 11px;
+  height: 11px;
+  padding: 1px;
+  box-sizing: content-box;
+  border-radius: 50%;
+  background: #faf9f5;
+  display: block;
+  pointer-events: none;
+}
+#cut-projects-btn.cut-theme-dark .cut-proj-ico .cut-proj-badge { background: #1f1e1d; }
+#cut-projects-btn .cut-proj-ico .cut-proj-badge svg { width: 11px; height: 11px; display: block; }
+
+/* v1.6.3 — What's new: the founder note, the Support button, and the pulse
+   "Try it" puts on the Projects button. */
+.cut-wn-support-note { font-size: 12px; opacity: 0.78; }
+.cut-rate-nudge .cut-nudge-later.cut-wn-support { font-weight: 600; color: #c4623f; opacity: 1; }
+.cut-rate-nudge.cut-pop-dark .cut-nudge-later.cut-wn-support { color: #e3876a; }
+.cut-rate-nudge .cut-nudge-later.cut-wn-support:hover { text-decoration: underline; }
+@keyframes cut-wn-point {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(217, 119, 87, 0); }
+  30%, 70% { box-shadow: 0 0 0 4px rgba(217, 119, 87, 0.55); }
+}
+.cut-wn-point { animation: cut-wn-point 1.1s ease-in-out 3; border-radius: 8px; }
