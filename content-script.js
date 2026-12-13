@@ -1,4 +1,8 @@
 // content-script.js (isolated world, v1.29)
+// - v1.6.4: FREE, WEEKLY BUT NO SESSION YET. A Free account that Claude
+//   reports the weekly limit for (background.js v1.6.4) shows Weekly at once
+//   and "shows after your next message" on Session until a reply reports it,
+//   with the Free explanation as its tooltip.
 // - v1.6.3: WHAT'S NEW, AGAIN. The v1.4.9 card announces 1.6.3 to updating
 //   users (never fresh installs): project search, projects with history,
 //   reset alerts. "Try it" pulses the Projects button. Anyone who hasn't
@@ -2226,6 +2230,8 @@
         // because the meta is always visible in this state and the tip is the
         // only place the explanation lives.
         if (isUnmetered() && seg.dataset.cutTip) return seg.dataset.cutTip;
+        // v1.6.4: same for Session on a Free account still waiting for a reply.
+        if (key === "session" && latestUsage && latestUsage.unmetered && !latestUsage.session && seg.dataset.cutTip) return seg.dataset.cutTip;
         const parts = [];
         // Reset time: v1.2.7/v1.2.13 rules unchanged — suppressed when its
         // toggle is off, and skipped when the inline "Reset in …" is already
@@ -5329,7 +5335,19 @@
       const cst = root.querySelector('[data-cut="c-session-tip"]');
       if (cst) cst.innerHTML = TIP_HTML;
     } else {
-      renderSegment(root.querySelector('[data-cut="session"]'), latestUsage && latestUsage.session, tx("c.seg.session"));
+      const sSeg = root.querySelector('[data-cut="session"]');
+      renderSegment(sSeg, latestUsage && latestUsage.session, tx("c.seg.session"));
+      // v1.6.4: a Free account that has its weekly figure but no session yet
+      // (Claude only reports the session inside a reply). Say when it will
+      // appear instead of leaving "waiting…" next to a working Weekly meter.
+      if (sSeg && latestUsage && latestUsage.unmetered && !latestUsage.session) {
+        const sMeta = sSeg.querySelector('[data-cut-meta]');
+        if (sMeta) sMeta.textContent = tx("c.seg.freeMeta");
+        sSeg.dataset.cutTip = tx("c.free.tip_html");
+        sSeg.setAttribute("aria-label", tx("c.free.tipText"));
+      } else if (sSeg && sSeg.getAttribute("aria-label") === tx("c.free.tipText")) {
+        sSeg.removeAttribute("aria-label");   // the notice's label must not outlive the notice
+      }
     }
     renderSegment(root.querySelector('[data-cut="weekly"]'),  latestUsage && latestUsage.weekly,  weeklyLabel(latestUsage && latestUsage.weekly));
     // v1.2.6/v1.2.7: Fable segment — rendered when the usage API reports a Fable

@@ -1,4 +1,13 @@
 // background.js (service worker, v1.21)
+// - v1.6.4: FREE ACCOUNTS THAT GET A PARTIAL /usage. Claude now answers /usage
+//   for some Free accounts with the weekly limit only (a `weekly_all` entry,
+//   never the session). 1.6.3 took any readable /usage to mean "paid plan":
+//   it threw away the reading taken from Claude's replies and refused new
+//   ones, so Session never appeared. Now the plan is read from the account
+//   itself (getOrgPlan), and on Free /usage and the reply reading are merged:
+//   /usage wins where it has a figure, the reply fills what it leaves out
+//   (applyUnmetered). A Free /usage in a shape we can't read no longer shows
+//   "unrecognised format" either - it falls back to the reply reading.
 // - v1.6.2: FREE PLAN LOCKOUT. The per-minute Free refresh (applyUnmetered)
 //   now honours the session lock, so a locked-out Free account shows Session
 //   100% with its reset time instead of "waiting..." beside "0 left". A "0
@@ -648,6 +657,62 @@ async function listOrgIds() {
     .filter(Boolean);
 }
 
+/* v1.6.4 - which plan is this account on: "free", "paid", or null (can't tell).
+
+   Until now "Free" was inferred from an EMPTY /usage. Claude has started
+   answering /usage for some Free accounts with the weekly limit alone, so an
+   answer with something in it no longer proves a paid plan. The organization
+   record is the direct statement of the plan, and it is only consulted when
+   /usage leaves the session out, which a paid plan (other than one with no
+   session limit at all) never does.
+
+   Paid markers: a claude_pro / claude_max capability, a Team or Enterprise
+   organization (raven_type), or a rate-limit tier that names one. No marker on
+   a record that does describe itself = Free. A record with none of those
+   fields, or no record, is "can't tell" and changes nothing. */
+function planOfOrg(o) {
+  if (!o || typeof o !== "object") return null;
+  const caps = Array.isArray(o.capabilities) ? o.capabilities.map(String) : null;
+  const tier = typeof o.rate_limit_tier === "string" ? o.rate_limit_tier : null;
+  if (!caps && !tier && !("raven_type" in o)) return null;
+  if (o.raven_type) return "paid";
+  if (caps && caps.some((c) => /claude_(pro|max)|raven|team|enterprise/i.test(c))) return "paid";
+  if (tier && /max|team|enterprise|raven/i.test(tier)) return "paid";
+  return "free";
+}
+const ORG_PLAN_KEY = "org_plan_by_org";          // { orgId: { plan, ts } } - keyed by org, so shared
+const ORG_PLAN_TTL_MS = 60 * 60 * 1000;          // an upgrade or a lapse is picked up within the hour
+async function getOrgPlan(orgId) {
+  if (!orgId) return null;
+  let store = {};
+  try {
+    const got = await chrome.storage.local.get(ORG_PLAN_KEY);
+    if (got[ORG_PLAN_KEY] && typeof got[ORG_PLAN_KEY] === "object") store = got[ORG_PLAN_KEY];
+  } catch (_) {}
+  const hit = store[orgId];
+  if (hit && hit.plan && Date.now() - (hit.ts || 0) < ORG_PLAN_TTL_MS) return hit.plan;
+  let plan = null;
+  try {
+    const resp = await ctxFetch("https://claude.ai/api/organizations", {
+      credentials: "include",
+      headers: { accept: "application/json" }
+    });
+    if (resp.ok) {
+      const orgs = await resp.json();
+      if (Array.isArray(orgs)) plan = planOfOrg(orgs.find((o) => o && (o.uuid || o.id) === orgId));
+    }
+  } catch (_) {}
+  // A lookup that failed is not remembered: ask again on the next poll. The
+  // last known answer stands in meanwhile, so one bad request can't flip the
+  // meters between "Free" and "paid".
+  if (!plan) return (hit && hit.plan) || null;
+  const now = Date.now();
+  for (const id of Object.keys(store)) if (now - (store[id].ts || 0) > 30 * 24 * 3600e3) delete store[id];
+  store[orgId] = { plan, ts: now };
+  try { await chrome.storage.local.set({ [ORG_PLAN_KEY]: store }); } catch (_) {}
+  return plan;
+}
+
 async function getOrgId(forceRefresh = false, skipCookie = false) {
   // Prefer the live active-org cookie. It is read fresh every time (cheap,
   // local) so switching between a personal and a managed org is reflected
@@ -762,7 +827,14 @@ async function pollUsage() {
           } catch (_) {}
           const probe = parseBuckets(data);
           if (probe.any) {
-            await applyUsage(data, orgId);
+            // v1.6.4: a /usage with no session in it is what a Free account
+            // gets now (weekly only). Free keeps reading the session from
+            // Claude's replies; every other plan is read as before.
+            if (!probe.session && (await getOrgPlan(orgId)) === "free") {
+              await applyUnmetered(orgId, data);
+            } else {
+              await applyUsage(data, orgId);
+            }
             await setLastError(null);
             return;                                  // done — this org has our data
           }
@@ -777,10 +849,13 @@ async function pollUsage() {
     // leaving the strip on a silent "—".
     if (apiErrorMsg) {
       await setLastError(apiErrorMsg);
-    } else if (fallback && looksUnmetered(fallback.data)) {
+    } else if (fallback && (looksUnmetered(fallback.data) ||
+               (await getOrgPlan(fallback.orgId)) === "free")) {
       // v1.2.9: the endpoint answered correctly and there is genuinely nothing
       // in it — this plan isn't metered. Not an error; don't report one.
-      await applyUnmetered(fallback.orgId);
+      // v1.6.4: same for a Free account whose /usage carries something we
+      // can't read a limit from - the reply reading is still there to show.
+      await applyUnmetered(fallback.orgId, fallback.data);
       await setLastError(null);
     } else if (fallback) {
       // The endpoint answered with content we couldn't find a quota in. This is
@@ -1503,7 +1578,10 @@ function looksUnmetered(data) {
   return true;
 }
 
-async function applyUnmetered(orgId) {
+/* v1.6.4: `data` is the /usage body when it has something in it (a Free account
+   that is served the weekly limit but not the session). Its figures win; the
+   reading taken from Claude's replies fills whatever it leaves out. */
+async function applyUnmetered(orgId, data) {
   await setCurrentOrg(orgId);   // v1.5.4: state is stored per account (org id)
   let usage = await getUsage();
   if (orgId && usage.orgId && usage.orgId !== orgId) {   // defensive: state is per-org now, so this should not occur
@@ -1539,6 +1617,23 @@ async function applyUnmetered(orgId) {
   usage.extra = TEST_BUILD ? testExtra() : null;   // REVERT: null
   usage.weeklyByFamily = usage.weekly ? { generic: usage.weekly } : {};
   usage.forecast = null;
+  // v1.6.4: whatever /usage did report goes on top of the reply reading.
+  const parsed = data ? parseBuckets(data) : null;
+  usage.partial = !!(parsed && parsed.any);   // /usage is worth re-reading after each reply
+  if (usage.partial) {
+    if (parsed.session) usage.session = parsed.session;
+    const fromApi = pickWeeklyForActiveFamily(
+      parsed.weeklyByFamily,
+      await getCurrentModel(),
+      parsed.fable ? parsed.fable.family : null
+    );
+    if (fromApi) {
+      usage.weekly = fromApi;
+      usage.weeklyByFamily = parsed.weeklyByFamily;
+    }
+    usage.fable = parsed.fable;
+    if (!TEST_BUILD) usage.extra = parseExtraUsage(data);
+  }
 
   /* v1.6.2 - the lockout pin, on Free too. applyMessageLimit() pins Session
      at 100% until the reset when Claude says the limit is reached - but this
@@ -1604,6 +1699,7 @@ async function applyUsage(data, orgId) {
 
   const parsed = parseBuckets(data);
   usage.unmetered = false;   // real data arrived — leave the unmetered state
+  usage.partial = false;
   // v1.4.6: /usage is authoritative for this org now, so any stream snapshot
   // kept for it is retired. If the plan later lapses to Free, the meters can't
   // fall back to the paid plan's figures — it waits for a fresh Free reading.
@@ -2036,7 +2132,9 @@ async function applyMessageLimit(payload) {
       // Tier not settled for this org yet: let a poll settle it now. If it's
       // Free, applyUnmetered() promotes the snapshot just stored straight
       // into the meters — no second prompt needed.
-      if (!(usage.unmetered && sameOrg)) needsPoll = true;
+      // v1.6.4: also when /usage reports part of the picture on Free (the
+      // weekly limit), so that part is as fresh as the reply's.
+      if (!(usage.unmetered && sameOrg) || usage.partial) needsPoll = true;
     }
   }
 
@@ -2045,7 +2143,10 @@ async function applyMessageLimit(payload) {
     usage.sse = snap.session || snap.weekly ? snap : null;
     if (usage.sse) {
       if (usage.sse.session) usage.session = { ...usage.sse.session };
-      if (usage.sse.weekly) {
+      // v1.6.4: a weekly figure that came from /usage stays; the reply's only
+      // stands in when /usage has none.
+      const weeklyFromApi = !!(usage.weekly && usage.weekly.apiField !== "sse[7d]");
+      if (usage.sse.weekly && !weeklyFromApi) {
         usage.weekly = { ...usage.sse.weekly, family: "generic", apiField: "sse[7d]" };
         usage.weeklyByFamily = { generic: usage.weekly };
       }
