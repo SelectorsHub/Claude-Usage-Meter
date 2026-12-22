@@ -1,4 +1,17 @@
 // background.js (service worker, v1.21)
+// - v1.6.6: PROJECTS LIST THAT KEEPS UP. A project created a moment ago was
+//   missing from the Projects menu. Three changes: the menu asks for a fresh
+//   list every time it opens (content script; the 60 s cache now only serves
+//   the hover warm-up); the list is asked for the way claude.ai's own Project
+//   picker asks (?include_harmony_projects=true&limit=200, checked against
+//   the live site), with projects_v2 paging past 200 (fetchAllProjects); and
+//   a project the user is looking at that the list still lacks is looked up
+//   by itself and added (projects_seen, addSeenProjects). "Personal"
+//   projects (/code/project/chan_...) are NOT in this API at all; the content
+//   script learns those from the page (personal_projects). CHAT TOOLS: settings.chatTools, and
+//   "chat-tools-export" opens the print view for Export > PDF.
+// - v1.6.5: TEST_BUILD also clears meters_promo_closed_ids, so the "Now
+//   available" card (now with Grok Usage Meter) shows all its rows on reload.
 // - v1.6.4: FREE ACCOUNTS THAT GET A PARTIAL /usage. Claude now answers /usage
 //   for some Free accounts with the weekly limit only (a `weekly_all` entry,
 //   never the session). 1.6.3 took any readable /usage to mean "paid plan":
@@ -245,6 +258,13 @@ const DEFAULT_SETTINGS = {
   // Projects button it writes into Claude's own UI, so it gets an explicit off
   // switch on all three of our settings surfaces.
   chatSearch: true,
+  // v1.6.6: the chat tools launcher at the right edge of claude.ai (saved
+  // prompts, pinned replies, saved chat links, export). Read straight from
+  // storage by chat-tools/chat-tools.js.
+  chatTools: true,
+  // v1.6.6: the "Save as prompt" button the chat tools put on the chat box.
+  // Only matters while chatTools is on.
+  chatToolsSavePrompt: true,
   // v1.5.5: interface language. "auto" follows Claude.ai's own language; any
   // code from CUM_I18N.LANGS pins one. Read by i18n/i18n.js in every context.
   language: "auto"
@@ -2531,7 +2551,7 @@ chrome.runtime.onInstalled.addListener(async (details) => {
       // v1.5.1: TEST_BUILD shows the "Now available" card at once, on every
       // reload (content script reads cut_test_build).
       upd.cut_test_build = !!TEST_BUILD;
-      if (TEST_BUILD) { upd.meters_promo_closed = null; upd.meters_promo_clicked = null; upd.free_hint_done = null; }
+      if (TEST_BUILD) { upd.meters_promo_closed = null; upd.meters_promo_closed_ids = null; upd.meters_promo_clicked = null; upd.free_hint_done = null; }
       await chrome.storage.local.set(upd);
     }
   } catch (_) {}
@@ -2644,11 +2664,114 @@ function normalizeProjects(data) {
   return list;
 }
 
-async function fetchProjectsFor(orgId) {
-  return ctxFetch(`https://claude.ai/api/organizations/${orgId}/projects`, {
+async function fetchProjectsFor(orgId, query) {
+  return ctxFetch(`https://claude.ai/api/organizations/${orgId}/projects${query || ""}`, {
     credentials: "include",
     headers: { accept: "application/json", "X-Organization-UUID": orgId }
   });
+}
+
+// How many entries a projects answer holds, archived ones included (that is
+// what an offset counts in).
+function rawProjectCount(data) {
+  const raw = Array.isArray(data) ? data
+    : (data && typeof data === "object"
+        ? (Array.isArray(data.data) ? data.data : Array.isArray(data.projects) ? data.projects
+          : Array.isArray(data.results) ? data.results : null)
+        : null);
+  return raw ? raw.length : 0;
+}
+
+/* v1.6.6 - the request claude.ai's own Project picker makes (read off the
+   live site, Dec 2026):
+       /projects?include_harmony_projects=true&limit=200
+   It returns a plain array, newest kinds of project included. The plain
+   /projects stays as the fallback if this form is ever refused.
+
+   An account with 200 or more projects gets the rest from projects_v2, which
+   pages: { data: [...], pagination: { total, limit, offset, has_more } }. */
+const PROJECTS_LIMIT = 200;
+const PROJECTS_QUERY = `?include_harmony_projects=true&limit=${PROJECTS_LIMIT}`;
+const PROJECTS_V2_PAGE = 100;
+const PROJECTS_MAX_PAGES = 20;
+async function fetchAllProjects(orgId, firstData, firstList) {
+  if (rawProjectCount(firstData) < PROJECTS_LIMIT) return firstList;      // that was all of them
+  const byId = new Map(firstList.map((p) => [p.uuid, p]));
+  let offset = 0;
+  for (let page = 0; page < PROJECTS_MAX_PAGES; page++) {
+    let data = null;
+    try {
+      const resp = await ctxFetch(
+        `https://claude.ai/api/organizations/${orgId}/projects_v2?limit=${PROJECTS_V2_PAGE}&offset=${offset}&order_by=latest_activity&is_archived=false`,
+        { credentials: "include", headers: { accept: "application/json", "X-Organization-UUID": orgId } });
+      if (!resp.ok) break;
+      data = await resp.json();
+    } catch (_) { break; }
+    if (!data || data.type === "error") break;
+    const more = normalizeProjects(data);
+    const got = rawProjectCount(data);
+    if (!more || !got) break;
+    for (const p of more) if (!byId.has(p.uuid)) byId.set(p.uuid, p);
+    offset += got;
+    if (!(data.pagination && data.pagination.has_more)) break;
+  }
+  return [...byId.values()].sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+/* v1.6.6 - projects the user has been looking at (the content script reports
+   the project page or project chat it is on). If the list for that account
+   doesn't hold one of them - just created, or beyond what the list returned -
+   it is looked up by itself and added. A project that turns out to be gone or
+   archived is forgotten, so nothing deleted lingers in the menu. */
+const PROJECTS_SEEN_KEY = "projects_seen";       // { uuid: { org, at } }
+const PROJECTS_SEEN_MAX = 40;
+const PROJECTS_SEEN_LOOKUPS = 8;                 // per refresh, newest first
+async function getSeenProjects() {
+  try {
+    const got = await chrome.storage.local.get(PROJECTS_SEEN_KEY);
+    const v = got[PROJECTS_SEEN_KEY];
+    return v && typeof v === "object" ? v : {};
+  } catch (_) { return {}; }
+}
+async function noteProjectSeen(uuid) {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(uuid || "")) return;
+  uuid = uuid.toLowerCase();
+  const seen = await getSeenProjects();
+  const org = await getActiveOrgFromCookie();
+  const known = !!(projectsCache && projectsCache.list.some((p) => p.uuid.toLowerCase() === uuid));
+  seen[uuid] = { org: org || (seen[uuid] && seen[uuid].org) || null, at: Date.now() };
+  const keep = Object.entries(seen).sort((a, b) => (b[1].at || 0) - (a[1].at || 0)).slice(0, PROJECTS_SEEN_MAX);
+  try { await chrome.storage.local.set({ [PROJECTS_SEEN_KEY]: Object.fromEntries(keep) }); } catch (_) {}
+  // A project the cached list has never heard of: the next open must refetch.
+  if (!known) clearProjectsCache();
+}
+async function addSeenProjects(orgId, list) {
+  const seen = await getSeenProjects();
+  const have = new Set(list.map((p) => p.uuid.toLowerCase()));
+  const missing = Object.entries(seen)
+    .filter(([uuid, e]) => !have.has(uuid) && (!e.org || e.org === orgId))
+    .sort((a, b) => (b[1].at || 0) - (a[1].at || 0))
+    .slice(0, PROJECTS_SEEN_LOOKUPS);
+  if (!missing.length) return list;
+  let changed = false;
+  const out = list.slice();
+  for (const [uuid, e] of missing) {
+    let resp;
+    try { resp = await fetchProjectsFor(orgId, "/" + uuid); } catch (_) { continue; }
+    if (resp.status === 404 || resp.status === 410 || (resp.status === 403 && e.org === orgId)) {
+      delete seen[uuid]; changed = true; continue;      // gone (or no longer ours)
+    }
+    if (!resp.ok) continue;
+    let p = null;
+    try { p = await resp.json(); } catch (_) {}
+    if (!p || typeof p !== "object" || p.type === "error" || !(p.uuid || p.id)) continue;   // not a project record
+    const one = normalizeProjects([p]);
+    if (!one || !one.length) { delete seen[uuid]; changed = true; continue; }   // archived
+    if (!e.org) { seen[uuid] = { org: orgId, at: e.at }; changed = true; }
+    out.push(one[0]);
+  }
+  if (changed) { try { await chrome.storage.local.set({ [PROJECTS_SEEN_KEY]: seen }); } catch (_) {} }
+  return out.sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
 async function loadProjects(force) {
@@ -2683,7 +2806,12 @@ async function loadProjects(force) {
 
     let resp;
     try {
-      resp = await fetchProjectsFor(orgId);
+      resp = await fetchProjectsFor(orgId, PROJECTS_QUERY);
+      // If claude.ai ever refuses this form, the plain list is better than none.
+      if (!resp.ok && resp.status !== 401 && resp.status !== 403) {
+        const plain = await fetchProjectsFor(orgId);
+        if (plain.ok) resp = plain;
+      }
     } catch (_) {
       if (i === candidates.length - 1) await widen();
       continue;
@@ -2703,8 +2831,14 @@ async function loadProjects(force) {
         // projects yet"), not a miss — don't widen past it and start showing
         // some other org's projects.
         if (list) {
-          projectsCache = { orgId, list, at: Date.now() };
-          return { ok: true, projects: list };
+          // v1.6.6: read the list to its end, then add any project the user
+          // has been on that it still lacks. Neither step may lose the list
+          // we already have.
+          let full = list;
+          try { full = await fetchAllProjects(orgId, data, list); } catch (_) {}
+          try { full = await addSeenProjects(orgId, full); } catch (_) {}
+          projectsCache = { orgId, list: full, at: Date.now() };
+          return { ok: true, projects: full };
         }
       }
     }
@@ -3415,6 +3549,43 @@ function handleMessage(msg, _sender, sendResponse) {
     return true;
   }
 
+  // v1.6.6: the page is on this project (its own page, or a chat inside it).
+  if (msg.type === "project-seen") {
+    (async () => {
+      try { await noteProjectSeen(String(msg.uuid || "")); } catch (_) {}
+      sendResponse({ ok: true });
+    })();
+    return true;
+  }
+
+  // v1.6.6: chat tools, Export > PDF. The print view is an extension page; a
+  // content script can't open one, so the chat travels here, is parked in
+  // storage under a one-time key, and the page picks it up and removes it.
+  if (msg.type === "chat-tools-export") {
+    const d = msg.doc;
+    const tab = _sender && _sender.tab;
+    let host = "";
+    try { host = new URL(_sender.url).hostname; } catch (_) {}
+    if (!tab || host !== "claude.ai" || !d || typeof d.markdown !== "string" ||
+        d.markdown.length > 8000000 || !Array.isArray(d.messages)) {
+      sendResponse({ ok: false });
+      return;
+    }
+    (async () => {
+      try {
+        const key = Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+        await chrome.storage.local.set({ ["chat_tools_export:" + key]: {
+          title: String(d.title || "Chat").slice(0, 300), site: "Claude", url: String(d.url || "").slice(0, 2000),
+          at: Number(d.at) || Date.now(), markdown: d.markdown,
+          messages: d.messages.slice(0, 20000).map((m) => ({ role: m && m.role === "user" ? "user" : "assistant", md: String((m && m.md) || "") }))
+        } });
+        await chrome.tabs.create({ url: chrome.runtime.getURL("chat-tools/export.html#" + key), index: tab.index + 1, openerTabId: tab.id });
+        sendResponse({ ok: true });
+      } catch (_) { sendResponse({ ok: false }); }
+    })();
+    return true;
+  }
+
   // v1.6.0: one project's chats, for the project header search.
   if (msg.type === "get-project-conversations") {
     (async () => {
@@ -3567,7 +3738,7 @@ function handleMessage(msg, _sender, sendResponse) {
 
 // v1.5.4: every message is handled inside the cookie jar it came from: the
 // sender's tab, or msg.tabId for the popup (which has no sender tab).
-const CTX_FREE_MESSAGES = new Set(["test-notification", "open-review", "open-options", "keepalive"]);
+const CTX_FREE_MESSAGES = new Set(["test-notification", "open-review", "open-options", "keepalive", "chat-tools-export"]);
 async function ctxForMessage(msg, sender) {
   if (sender && sender.tab) return ctxOfTab(sender.tab);
   if (msg && typeof msg.tabId === "number") {

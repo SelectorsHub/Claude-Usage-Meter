@@ -109,6 +109,21 @@
 
     <section class="card">
       <div class="card-head">
+        <h2 data-i18n="o.tools.title">Chat tools</h2>
+        <p data-i18n="o.tools.desc">Adds a small button at the right edge of claude.ai with saved prompts, pinned replies, saved chat links and chat export (Markdown, PDF, text). No limits. Everything stays in this browser.</p>
+      </div>
+      <label class="toggle-row">
+        <span data-i18n="o.tools.toggle">Show the chat tools button</span>
+        <input type="checkbox" id="chat-tools" />
+      </label>
+      <label class="toggle-row" id="chat-tools-save-row">
+        <span data-i18n="o.tools.savePrompt">Show the Save prompt button on the chat box</span>
+        <input type="checkbox" id="chat-tools-save" />
+      </label>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
         <h2 data-i18n="o.sidebar.title">Sidebar</h2>
         <p data-i18n="o.sidebar.desc">Adds a search box above &ldquo;Chats and tasks&rdquo; that filters every chat on your account by title as you type. There&rsquo;s also a button to read the messages themselves &mdash; that one reads your recent chats one by one, so it only ever runs when you press it.</p>
       </div>

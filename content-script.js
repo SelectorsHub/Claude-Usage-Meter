@@ -1,4 +1,22 @@
 // content-script.js (isolated world, v1.29)
+// - v1.6.6: PROJECTS MENU ALWAYS FRESH. Opening the menu asks for the list
+//   again (it shows what it has meanwhile), and the project the page is on -
+//   its own page or a chat inside it - is reported to the background
+//   (noteProjectHere), which adds it when the list lacks it; it also counts
+//   as "Recent". PERSONAL PROJECTS: claude.ai's newer projects (links of the
+//   form /code/project/chan_...) are not in the projects API. The menu
+//   learns them from the page - any link to one that claude.ai shows, and
+//   the one the page is on (harvestPersonalProjects, personal_projects) -
+//   and lists them with the rest; x on such a row removes it from the list. CHAT TOOLS (chat-tools/chat-tools.js): a "Chat tools
+//   button" row in the gear menu, and a What's new entry whose "Try it"
+//   opens the panel.
+// - v1.6.5: GROK USAGE METER joins the "Now available" card (third row, after
+//   ChatGPT and Gemini). Closing the card with × used to hide it for good;
+//   it now hides the meters that were on it at the time (meters_promo_closed_ids),
+//   so someone who closed the ChatGPT / Gemini card sees it once more with
+//   the Grok row only. Install still hides just that row.
+//   MORE TOOLS: ChatGPT, Gemini and Grok Usage Meter added to the logo menu
+//   and the sidebar row's rotation; Testing Daily and Bookmarks Finder removed.
 // - v1.6.4: FREE, WEEKLY BUT NO SESSION YET. A Free account that Claude
 //   reports the weekly limit for (background.js v1.6.4) shows Weekly at once
 //   and "shows after your next message" on Session until a reply reports it,
@@ -838,9 +856,13 @@
   // claude.ai to write, code or think — mostly not QA engineers — so the rotation
   // carries only tools with broad appeal. The locator/recorder/QA tools live in
   // the popup grid instead, where the audience opted in by opening it.
+  // v1.6.5: the ChatGPT / Gemini / Grok usage meters lead (the people here
+  // already use one meter); Bookmarks Finder is out.
   const SH_TOOLS = [
+    { name: "ChatGPT Usage Meter", url: "https://www.selectorshub.com/chatgpt-usage-meter/" },
+    { name: "Gemini Usage Meter",  url: "https://www.selectorshub.com/gemini-usage-meter/" },
+    { name: "Grok Usage Meter",    url: "https://www.selectorshub.com/grok-usage-meter/" },
     { name: "Screenshot with URL", url: "https://selectorshub.com/screenshot-with-url/" },
-    { name: "Bookmarks Finder",    url: "https://www.selectorshub.com/bookmarks-finder/" },
     { name: "AnyFormat",           url: "https://www.selectorshub.com/anyformat/" },
     { name: "Check My Links",      url: "https://selectorshub.com/checkmylinks/" },
     { name: "Page Load Timer",     url: "https://selectorshub.com/page-load-timer/" },
@@ -860,7 +882,12 @@
   // throw the user into a new tab mid-chat); modified clicks still open the
   // product page through the <a>'s own href. Order is Sanjay's pick.
   const SH_ALL_TOOLS_URL = "https://selectorshub.com/";
+  // v1.6.5: the three sibling usage meters come first; Testing Daily and
+  // Bookmarks Finder are out.
   const LOGO_MENU_TOOLS = [
+    { icon: "chatgpt-usage-meter", name: "ChatGPT Usage Meter", get desc() { return tx("c.tool.chatgpt-usage-meter.desc"); }, url: "https://www.selectorshub.com/chatgpt-usage-meter/" },
+    { icon: "gemini-usage-meter",  name: "Gemini Usage Meter",  get desc() { return tx("c.tool.gemini-usage-meter.desc"); },  url: "https://www.selectorshub.com/gemini-usage-meter/" },
+    { icon: "grok-usage-meter",    name: "Grok Usage Meter",    get desc() { return tx("c.tool.grok-usage-meter.desc"); },    url: "https://www.selectorshub.com/grok-usage-meter/" },
     { icon: "screenshot-with-url", name: "Screenshot with URL", get desc() { return tx("s.tools.screenshotWithUrl.desc"); },  url: "https://selectorshub.com/screenshot-with-url/" },
     { icon: "testcase-studio", name: "TestCase Studio",     get desc() { return tx("s.tools.testcaseStudio.desc"); },   url: "https://selectorshub.com/testcase-studio/" },
     { icon: "check-my-links", name: "Check My Links",      get desc() { return tx("s.tools.checkMyLinks.desc"); },  url: "https://selectorshub.com/checkmylinks/" },
@@ -871,8 +898,6 @@
     { icon: "auto-data-filler", name: "Auto Data Filler",    get desc() { return tx("s.tools.autoDataFiller.desc"); },       url: "https://selectorshub.com/auto-data-filler/" },
     { icon: "modify-header",    name: "Modify Header",       get desc() { return tx("s.tools.modifyHeader.desc"); }, url: "https://selectorshub.com/modify-header/" },
     { icon: "anyformat",        name: "AnyFormat",           get desc() { return tx("s.tools.anyformat.desc"); },     url: "https://www.selectorshub.com/anyformat/" },
-    { icon: "bookmarks-finder", name: "Bookmarks Finder",    get desc() { return tx("s.tools.bookmarksFinder.desc"); },   url: "https://www.selectorshub.com/bookmarks-finder/" },
-    { icon: "testing-daily",    name: "Testing Daily",       get desc() { return tx("s.tools.testingDaily.desc"); },  url: "https://selectorshub.com/testing-daily/" },
   ];
 
   // Limit-reached line: when Session or Weekly hits the limit, the strip offers
@@ -916,6 +941,8 @@
   //   • rating card: first after 7 days, at most twice ever, 14 days apart
   //   • share once, tools once, donate twice (30 days apart since v1.5.3)
   let tipsOn = true;
+  let chatToolsOn = true;   // v1.6.6: settings.chatTools
+  let savePromptBtnOn = true;   // v1.6.6: settings.chatToolsSavePrompt
   let mpShownAt = 0;     // when the "Now available" card last appeared
   // v1.5.5: an object whose toString() builds the markup, so `${QUIET_HTML}` in
   // the card templates translates at render time, not at load.
@@ -1924,6 +1951,9 @@
             <div class="cut-sp-sep"></div>
             <div class="cut-sp-title cut-sp-title-sub">${txh("m.gear.inChatBox")}</div>
             <label class="cut-sp-row" data-cut="sp-projects-row"><input type="checkbox" data-sp-top="projectsButton" /><span>${txh("m.gear.projects")}</span></label>
+            <div class="cut-sp-title cut-sp-title-sub">${txh("m.gear.onPage")}</div>
+            <label class="cut-sp-row" data-cut="sp-chattools-row"><input type="checkbox" data-sp-top="chatTools" /><span>${txh("m.gear.chatTools")}</span></label>
+            <label class="cut-sp-row" data-cut="sp-saveprompt-row"><input type="checkbox" data-sp-top="chatToolsSavePrompt" /><span>${txh("m.gear.savePrompt")}</span></label>
             <div class="cut-sp-title cut-sp-title-sub">${txh("m.gear.inSidebar")}</div>
             <label class="cut-sp-row" data-cut="sp-chatsearch-row"><input type="checkbox" data-sp-top="chatSearch" /><span>${txh("m.gear.chatSearch")}</span></label>
             <div class="cut-sp-title cut-sp-title-sub">${txh("m.gear.alerts")}</div>
@@ -3602,7 +3632,13 @@
   // menu's Donate row is almost never opened, and right after "here's what I
   // built for you" is the fairest moment to ask. `show` names what "Try it"
   // points at when the news isn't a settings row (rows: [] -> no gear menu).
+  // v1.6.6: the chat tools. "Try it" opens their panel (show: "tools").
   const WHATS_NEW = {
+    "1.6.6": {
+      items: ["c.wn.item166tools_html", "c.wn.item166export_html"],
+      rows: [],
+      show: "tools"
+    },
     "1.6.3": {
       items: ["c.wn.item163search_html", "c.wn.item163projects_html", "c.wn.item163reset_html"],
       rows: [],
@@ -3797,6 +3833,11 @@
   // page, the header's project search button is; failing both, the gear menu.
   function showWhatsNewTarget(show) {
     let el = null;
+    if (show === "tools" && chatToolsOn) {
+      // chat-tools.js listens for this and opens its panel
+      document.dispatchEvent(new CustomEvent("cut-chat-tools-open"));
+      return;
+    }
     if (show === "projects") {
       el = document.getElementById(PROJ_BTN_ID) || document.getElementById(PS_BTN_ID);
     }
@@ -3816,15 +3857,21 @@
     requestAnimationFrame(() => flashRows(rows));
   }
 
-  // ===== v1.5.1: "Now available" card for ChatGPT / Gemini Usage Meter =====
+  // ===== v1.5.1: "Now available" card for ChatGPT / Gemini / Grok (v1.6.5) Usage Meter =====
   //
   // A small fixed card on the right of claude.ai, one row per sibling meter,
   // each with its logo and an Install link. Rules:
   //   • existing users (install_at 0 = installed before the stamp existed)
   //     see it now; new installs only once 2 days have passed
-  //   • × closes the whole card for good; Install hides just that row for
-  //     good (the card goes once both rows are used). Both keys live in
-  //     storage.local, which survives updates, so neither ever returns.
+  //   • × closes the card for good for every meter on it at that moment;
+  //     Install hides just that row for good (the card goes once every row is
+  //     used). The keys live in storage.local, which survives updates, so
+  //     neither ever returns.
+  //   • v1.6.5: a meter added later (Grok) is news to someone who closed the
+  //     card before it existed, so the card comes back once with only the
+  //     rows they haven't seen. MP_CLOSED_IDS_KEY records which meters a ×
+  //     covered; a close from before 1.6.5 has no list and covered
+  //     MP_ORIGINAL_IDS.
   //   • only while the strip is on the page, on a visible tab, at a width
   //     where it won't cover the conversation, and never while the What's new
   //     card is showing or due
@@ -3832,22 +3879,31 @@
   const MP_CLICKED_KEY = "meters_promo_clicked";
   const MP_TEST_KEY = "cut_test_build";
   const MP_SHOWN_KEY = "meters_promo_shown_at";
+  const MP_CLOSED_IDS_KEY = "meters_promo_closed_ids";
+  const MP_ORIGINAL_IDS = ["chatgpt", "gemini"];   // what the card held before 1.6.5
   const MP_WAIT = 2 * DAY_MS;
   const MP_MIN_WIDTH = 1100;   // narrower windows: the card would sit on the chat
   const MP_ITEMS = [
     { id: "chatgpt", name: "ChatGPT Usage Meter", logo: "icons/chatgpt-usage-meter-logo.svg",
       url: "https://www.selectorshub.com/chatgpt-usage-meter/?utm_source=claudeusagemeter&utm_medium=promo_card&utm_campaign=chatgpt_usage_meter" },
     { id: "gemini", name: "Gemini Usage Meter", logo: "icons/gemini-usage-meter-logo.svg",
-      url: "https://www.selectorshub.com/gemini-usage-meter/?utm_source=claudeusagemeter&utm_medium=promo_card&utm_campaign=gemini_usage_meter" }
+      url: "https://www.selectorshub.com/gemini-usage-meter/?utm_source=claudeusagemeter&utm_medium=promo_card&utm_campaign=gemini_usage_meter" },
+    { id: "grok", name: "Grok Usage Meter", logo: "icons/grok-usage-meter-logo.svg",
+      url: "https://www.selectorshub.com/grok-usage-meter/?utm_source=claudeusagemeter&utm_medium=promo_card&utm_campaign=grok_usage_meter" }
   ];
-  let mpLoaded = false, mpClosed = false, mpClicked = {}, mpTest = false;
+  let mpLoaded = false, mpClosedIds = [], mpClicked = {}, mpTest = false;
+  // Which meters has a × already covered? (see the v1.6.5 note above)
+  function mpClosedIdsFrom(closedAt, ids) {
+    if (Array.isArray(ids)) return ids.map(String);
+    return closedAt ? MP_ORIGINAL_IDS.slice() : [];
+  }
   let mpEl = null, mpTimer = null;
 
   try {
-    chrome.storage.local.get([MP_CLOSED_KEY, MP_CLICKED_KEY, MP_TEST_KEY, MP_SHOWN_KEY], (r) => {
+    chrome.storage.local.get([MP_CLOSED_KEY, MP_CLOSED_IDS_KEY, MP_CLICKED_KEY, MP_TEST_KEY, MP_SHOWN_KEY], (r) => {
       void chrome.runtime.lastError;
       mpShownAt = Math.max(mpShownAt, Number(r && r[MP_SHOWN_KEY]) || 0);
-      mpClosed = !!(r && r[MP_CLOSED_KEY]);
+      mpClosedIds = mpClosedIdsFrom(r && r[MP_CLOSED_KEY], r && r[MP_CLOSED_IDS_KEY]);
       mpClicked = (r && r[MP_CLICKED_KEY]) || {};
       mpTest = !!(r && r[MP_TEST_KEY]);
       mpLoaded = true;
@@ -3855,7 +3911,13 @@
     // Closed or used in another tab: take it down here too.
     chrome.storage.onChanged.addListener((ch, area) => {
       if (area !== "local") return;
-      if (ch[MP_CLOSED_KEY] && ch[MP_CLOSED_KEY].newValue) { mpClosed = true; closeMetersPromo(); }
+      if (ch[MP_CLOSED_IDS_KEY] || ch[MP_CLOSED_KEY]) {
+        // × writes both keys in one go, so a list always comes with it.
+        mpClosedIds = ch[MP_CLOSED_IDS_KEY]
+          ? mpClosedIdsFrom(true, ch[MP_CLOSED_IDS_KEY].newValue || [])
+          : mpClosedIdsFrom(ch[MP_CLOSED_KEY].newValue, null);
+        if (!mpItemsLeft().length) closeMetersPromo();
+      }
       if (ch[MP_CLICKED_KEY]) {
         mpClicked = ch[MP_CLICKED_KEY].newValue || {};
         if (mpEl) {
@@ -3866,11 +3928,11 @@
     });
   } catch (_) {}
 
-  function mpItemsLeft() { return MP_ITEMS.filter((it) => !mpClicked[it.id]); }
+  function mpItemsLeft() { return MP_ITEMS.filter((it) => !mpClicked[it.id] && !mpClosedIds.includes(it.id)); }
   function metersPromoDue() {
-    if (!mpLoaded || mpClosed || installAt === null) return false;
+    if (!mpLoaded || installAt === null) return false;
     if (!mpTest && cardsQuiet()) return false;   // v1.5.2
-    if (!mpItemsLeft().length) return false;   // both installed
+    if (!mpItemsLeft().length) return false;   // every row installed, or closed
     if (!mpTest && installAt && Date.now() - installAt < MP_WAIT) return false;
     return true;
   }
@@ -3930,15 +3992,15 @@
     }
     x.addEventListener("click", (ev) => {
       ev.preventDefault(); ev.stopPropagation();
-      mpClosed = true;
-      try { chrome.storage.local.set({ [MP_CLOSED_KEY]: Date.now() }); } catch (_) {}
+      mpClosedIds = MP_ITEMS.map((it) => it.id);   // every meter the card knows today
+      try { chrome.storage.local.set({ [MP_CLOSED_KEY]: Date.now(), [MP_CLOSED_IDS_KEY]: mpClosedIds }); } catch (_) {}
       closeMetersPromo();
     });
     el.addEventListener("click", (ev) => {
       const row = ev.target.closest && ev.target.closest(".cut-mp-row");
       if (!row) return;
-      // Install hides THAT row for good; the other row stays. The card goes
-      // once both have been used.
+      // Install hides THAT row for good; the other rows stay. The card goes
+      // once all of them have been used.
       mpClicked = { ...mpClicked, [row.dataset.mp]: Date.now() };
       try { chrome.storage.local.set({ [MP_CLICKED_KEY]: mpClicked }); } catch (_) {}
       setTimeout(() => {   // after the link has opened
@@ -4317,6 +4379,12 @@
     // belongs in the one menu people actually find.
     const csBox = pop.querySelector('input[data-sp-top="chatSearch"]');
     if (csBox) csBox.checked = chatSearchEnabled;
+    // v1.6.6: the chat tools launcher (settings.chatTools; chat-tools.js follows storage).
+    const ctBox = pop.querySelector('input[data-sp-top="chatTools"]');
+    if (ctBox) ctBox.checked = chatToolsOn;
+    // The Save prompt button belongs to the chat tools: with them off it is off too.
+    const spBox = pop.querySelector('input[data-sp-top="chatToolsSavePrompt"]');
+    if (spBox) { spBox.checked = chatToolsOn && savePromptBtnOn; spBox.disabled = !chatToolsOn; }
     // v1.4.9: desktop notifications on/off (settings.notificationsEnabled).
     const ntBox = pop.querySelector('input[data-sp-top="notificationsEnabled"]');
     if (ntBox) ntBox.checked = notificationsOn;
@@ -4378,6 +4446,20 @@
       settings.tipsEnabled = tpBox.checked;
       tipsOn = tpBox.checked;
       if (!tipsOn) closeAllCards();
+    }
+
+    const ctBox = pop.querySelector('input[data-sp-top="chatTools"]');
+    const spBox = pop.querySelector('input[data-sp-top="chatToolsSavePrompt"]');
+    if (ctBox) {
+      const was = chatToolsOn;
+      settings.chatTools = ctBox.checked;
+      chatToolsOn = ctBox.checked;
+      // the row under it follows: greyed out while the chat tools are off
+      if (spBox && was !== chatToolsOn) { spBox.disabled = !chatToolsOn; spBox.checked = chatToolsOn && savePromptBtnOn; }
+    }
+    if (spBox && !spBox.disabled) {
+      settings.chatToolsSavePrompt = spBox.checked;
+      savePromptBtnOn = spBox.checked;
     }
 
     const csBox = pop.querySelector('input[data-sp-top="chatSearch"]');
@@ -6189,7 +6271,9 @@
   const PROJ_FRESH_MS = 60 * 1000;                // in-page reuse window
   const PROJ_ICON_ONLY_W = 520;                   // composer width below which the label goes
   const PROJECTS_PAGE_URL = "https://claude.ai/projects";
-  const projectHref = (uuid) => "https://claude.ai/project/" + uuid;
+  // v1.6.6: a "Personal" project has an id like chan_01G8... and lives under /code/project/.
+  const isPersonalId = (id) => /^chan_[A-Za-z0-9]+$/.test(id || "");
+  const projectHref = (uuid) => (isPersonalId(uuid) ? "https://claude.ai/code/project/" : "https://claude.ai/project/") + uuid;
 
   let projectsEnabled = true;      // settings.projectsButton
   // Nothing is injected until the stored setting has actually been read. The
@@ -6217,6 +6301,124 @@
       if (v && typeof v === "object") projRecent = v;
     });
   } catch (_) {}
+
+  /* v1.6.6 - PERSONAL PROJECTS, learned from the page.
+
+     claude.ai has two kinds of project. "Classic" ones come from the projects
+     API (the list above). "Personal" ones - what "New project" makes now - are
+     not in that API under any parameters (checked on the live site: a 39-item
+     list with two Personal projects missing), and their links look different:
+     /code/project/chan_<id>. So they are collected where claude.ai itself
+     shows them: every link to one that appears in the page (the Projects
+     page, the sidebar), plus the one the page is on. That is exact - a real
+     id and the name claude.ai printed - and costs no requests. The catch is
+     that a Personal project the page has never shown is not known yet; one
+     visit to claude.ai/projects brings them all in.
+
+     Stored as { id: { name, at, org } } in personal_projects. Nothing tells
+     us when one is deleted, so each such row has an x to take it off. */
+  const PERSONAL_KEY = "personal_projects";
+  const PERSONAL_MAX = 100;
+  let personalProjects = {};
+  try {
+    chrome.storage.local.get(PERSONAL_KEY, (res) => {
+      void chrome.runtime.lastError;
+      const v = res && res[PERSONAL_KEY];
+      if (v && typeof v === "object") { personalProjects = v; renderProjectsPop(); }
+    });
+    chrome.storage.onChanged.addListener((ch, area) => {
+      if (area !== "local" || !ch[PERSONAL_KEY]) return;
+      const v = ch[PERSONAL_KEY].newValue;
+      personalProjects = v && typeof v === "object" ? v : {};
+      renderProjectsPop();
+    });
+  } catch (_) {}
+  function savePersonalProjects() {
+    const keep = Object.entries(personalProjects).sort((a, b) => (b[1].at || 0) - (a[1].at || 0)).slice(0, PERSONAL_MAX);
+    personalProjects = Object.fromEntries(keep);
+    try { chrome.storage.local.set({ [PERSONAL_KEY]: personalProjects }); } catch (_) {}
+  }
+  const curOrgId = () => (latestUsage && latestUsage.orgId) || null;
+  // The project's name inside a link: the first piece of text that is WORDS.
+  // On a project card the name comes first and the "Personal" tag after it; in
+  // the sidebar it is the whole label. A project's icon can itself be text (an
+  // emoji or an icon-font glyph) and sits before the name - seen on the live
+  // site, where it was first taken for the name - so text with no letter or
+  // digit in it, and anything hidden from screen readers, is passed over.
+  const HAS_WORD = /[\p{L}\p{N}]/u;
+  function firstText(node) {
+    const w = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+    for (let t = w.nextNode(); t; t = w.nextNode()) {
+      const s = (t.nodeValue || "").replace(/\s+/g, " ").trim();
+      if (!s || !HAS_WORD.test(s)) continue;
+      const el = t.parentElement;
+      if (el && el.closest('[aria-hidden="true"], svg, style, script')) continue;
+      return s.slice(0, 200);
+    }
+    return "";
+  }
+  let personalScanAt = 0;
+  function harvestPersonalProjects() {
+    const now = Date.now();
+    if (now - personalScanAt < 1500) return;
+    personalScanAt = now;
+    let changed = false;
+    const note = (id, name, sure, revive) => {
+      if (!isPersonalId(id) || !name || !HAS_WORD.test(name)) return;
+      const had = personalProjects[id];
+      // Taken off the list with x: a link to it elsewhere on the page must not
+      // bring it straight back. Opening the project itself does.
+      if (had && had.gone) {
+        if (!revive) return;
+        personalProjects[id] = { name, at: now, org: had.org || curOrgId(), sure: !!sure || undefined };
+        changed = true;
+        return;
+      }
+      // A name read off a link beats one guessed from the tab title.
+      if (had && (had.name === name || (!sure && had.sure))) return;
+      personalProjects[id] = { name, at: had ? had.at : now, org: (had && had.org) || curOrgId(), sure: !!sure || undefined };
+      changed = true;
+    };
+    for (const a of document.querySelectorAll('a[href*="/code/project/chan_"]')) {
+      if (a.closest("#" + PROJ_POP_ID)) continue;                       // our own menu
+      // Only a link to the project ITSELF. Links to things inside it (its
+      // threads, /code/project/<id>/...) carry the thread's title, not the name.
+      let path = "";
+      try { path = new URL(a.getAttribute("href") || "", location.href).pathname; } catch (_) {}
+      const m = /^\/code\/project\/(chan_[A-Za-z0-9]+)\/?$/.exec(path);
+      if (m) note(m[1], firstText(a), true);
+    }
+    const here = /^\/code\/project\/(chan_[A-Za-z0-9]+)/.exec(location.pathname);
+    if (here) {
+      const title = (document.title || "").replace(/\s*[-\u2013\u2014|]\s*Claude.*$/i, "").trim();
+      if (title && !/^claude$/i.test(title) && !/^new (session|chat)$/i.test(title)) note(here[1], title.slice(0, 200), false, true);
+      if (projHerePersonal !== here[1]) {                                // counts as "Recent", like any project you open
+        projHerePersonal = here[1];
+        if (personalProjects[here[1]] && !personalProjects[here[1]].gone) rememberProject(here[1]);
+        else projHerePersonal = null;                                    // no name yet: try again on the next pass
+      }
+    }
+    if (changed) { savePersonalProjects(); renderProjectsPop(); }
+  }
+  let projHerePersonal = null;
+  function forgetPersonalProject(id) {
+    const e = personalProjects[id];
+    if (!e) return;
+    personalProjects[id] = { name: e.name, at: e.at, org: e.org, gone: true };   // remembered as removed (see note())
+    delete projRecent[id];
+    savePersonalProjects();
+    try { chrome.storage.local.set({ [PROJ_RECENT_KEY]: projRecent }); } catch (_) {}
+    renderProjectsPop();
+  }
+  // What the menu lists: the API's projects plus the Personal ones for this account.
+  function menuProjects() {
+    const org = curOrgId();
+    const extra = Object.entries(personalProjects)
+      .filter(([id, e]) => e && e.name && HAS_WORD.test(e.name) && !e.gone && (!e.org || !org || e.org === org))
+      .map(([id, e]) => ({ uuid: id, name: e.name, updatedAt: e.at || 0, personal: true }));
+    if (!extra.length) return projectsList;
+    return (projectsList || []).concat(extra).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  }
 
   function rememberProject(uuid) {
     projRecent[uuid] = Date.now();
@@ -6504,7 +6706,28 @@
     loadChipRecents(false);
   }
 
+  /* v1.6.6 - tell the background which project this page is on: the project's
+     own page (/project/<uuid>), or a chat inside one (its header links back
+     to the project). A project you are looking at can then never be missing
+     from the menu, however new it is, and it rides under "Recent". */
+  let projHereUuid = null;
+  function noteProjectHere() {
+    let uuid = (/^\/project\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i.exec(location.pathname) || [])[1] || null;
+    if (!uuid) { try { const c = findProjectCrumb(); uuid = (c && c.uuid) || null; } catch (_) {} }
+    if (!uuid) return;
+    uuid = uuid.toLowerCase();
+    if (uuid === projHereUuid) return;
+    projHereUuid = uuid;
+    rememberProject(uuid);
+    const known = !!(projectsList && projectsList.some((p) => p.uuid.toLowerCase() === uuid));
+    if (!known) projectsAt = 0;       // the list we hold is out of date
+    try {
+      chrome.runtime.sendMessage({ type: "project-seen", uuid }, () => { void chrome.runtime.lastError; });
+    } catch (_) {}
+  }
+
   function ensureProjectsButton() {
+    if (projectsEnabled && projectsSettingsKnown) { noteProjectHere(); harvestPersonalProjects(); }
     ensureChipRecents();   // v1.6.1: recents for claude.ai's own project chip
     const existing = document.getElementById(PROJ_BTN_ID);
 
@@ -6778,10 +7001,25 @@
 
     const when = document.createElement("span");
     when.className = "cut-proj-when";
-    when.textContent = groupRecent ? projWhen(projRecent[p.uuid]) : projWhen(p.updatedAt);
+    // a Personal project's time is only when we first saw it: not worth showing
+    when.textContent = groupRecent ? projWhen(projRecent[p.uuid]) : (p.personal ? "" : projWhen(p.updatedAt));
 
     a.appendChild(name);
     a.appendChild(when);
+    if (p.personal) {
+      // v1.6.6: learned from the page, so nothing tells us when it is deleted.
+      const x = document.createElement("span");
+      x.className = "cut-proj-forget";
+      x.setAttribute("role", "button");
+      x.setAttribute("tabindex", "-1");
+      x.title = tx("d.proj.forget");
+      x.setAttribute("aria-label", tx("d.proj.forget"));
+      x.textContent = "\u00d7";
+      const drop = (ev) => { ev.preventDefault(); ev.stopPropagation(); forgetPersonalProject(p.uuid); };
+      x.addEventListener("click", drop);
+      x.addEventListener("mousedown", (ev) => ev.stopPropagation());
+      a.appendChild(x);
+    }
     a.addEventListener("click", (e) => openProject(p.uuid, e));
     a.addEventListener("mousemove", () => {
       const rows = currentProjRows();
@@ -6831,7 +7069,8 @@
     if (!list) return;
     list.textContent = "";
 
-    if (projectsError && !projectsList) {
+    const all = menuProjects();
+    if (projectsError && !all) {
       list.appendChild(
         projectsError === "not_signed_in"
           ? projNote(tx("d.proj.err.signedOut"), tx("d.proj.err.signedOutSub"))
@@ -6840,20 +7079,20 @@
       positionProjectsPop();
       return;
     }
-    if (!projectsList) {
+    if (!all) {
       list.appendChild(projNote(tx("d.proj.loading")));
       positionProjectsPop();
       return;
     }
-    if (projectsList.length === 0) {
+    if (all.length === 0) {
       list.appendChild(projNote(tx("d.proj.empty"), tx("d.proj.emptySub")));
       positionProjectsPop();
       return;
     }
 
     const filtered = projFilter
-      ? projectsList.filter((p) => p.name.toLowerCase().includes(projFilter))
-      : projectsList;
+      ? all.filter((p) => p.name.toLowerCase().includes(projFilter))
+      : all;
 
     if (filtered.length === 0) {
       list.appendChild(projNote(tx("d.proj.noMatch", { query: projFilter })));
@@ -6932,7 +7171,10 @@
     pop.style.visibility = "";
     if (search) search.focus();
 
-    requestProjects(false);
+    // v1.6.6: a fresh list on every open. The menu shows what it has at once
+    // and redraws when the answer lands, so a project created a minute ago
+    // (in this tab or another) is there without pressing Refresh.
+    requestProjects(true);
 
     let queued = false;
     projFollowHandler = () => {
@@ -8364,6 +8606,8 @@
         notificationsOn = resp.settings.notificationsEnabled !== false;
         toolbarBadgeOn = resp.settings.toolbarBadge !== false;
         tipsOn = resp.settings.tipsEnabled !== false;
+        chatToolsOn = resp.settings.chatTools !== false;
+        savePromptBtnOn = resp.settings.chatToolsSavePrompt !== false;
       }
       projectsSettingsKnown = true;
       chatSearchSettingsKnown = true;
@@ -8473,6 +8717,8 @@
       notificationsOn = nv.notificationsEnabled !== false;
       toolbarBadgeOn = nv.toolbarBadge !== false;
       tipsOn = nv.tipsEnabled !== false;
+      chatToolsOn = nv.chatTools !== false;
+      savePromptBtnOn = nv.chatToolsSavePrompt !== false;
       if (!tipsOn) closeAllCards();
       if (settingsPopOpen && activeSettingsPop) syncSettingsPop(activeSettingsPop);
       const wantChatSearch = nv.chatSearch !== false;

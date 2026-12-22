@@ -27,6 +27,8 @@ let state = {
   resetAlerts: true,   // v1.5.7: "your limit has reset" notification
   projectsButton: true,
   chatSearch: true,
+  chatTools: true,   // v1.6.6
+  chatToolsSavePrompt: true,   // v1.6.6
   extraShow: true,
   toolbarBadge: true,
   tipsEnabled: true,
@@ -44,6 +46,10 @@ async function load() {
   state.resetAlerts = settings.resetAlerts !== false;
   state.projectsButton = settings.projectsButton !== false;
   state.chatSearch = settings.chatSearch !== false;
+  state.chatTools = settings.chatTools !== false;
+  document.getElementById("chat-tools").checked = state.chatTools;
+  state.chatToolsSavePrompt = settings.chatToolsSavePrompt !== false;
+  syncChatToolsRows();
   state.extraShow = !(settings.stripFields && settings.stripFields.extra === false);
   state.extraAlerts = settings.extraAlerts !== false;
   state.toolbarBadge = settings.toolbarBadge !== false;
@@ -136,6 +142,12 @@ async function save() {
   state.resetAlerts = document.getElementById("reset-alerts").checked;
   state.projectsButton = document.getElementById("projects-button").checked;
   state.chatSearch = document.getElementById("chat-search").checked;
+  state.chatTools = document.getElementById("chat-tools").checked;
+  // greyed out (and left as it was) while the chat tools are off
+  if (state.chatTools && !document.getElementById("chat-tools-save").disabled) {
+    state.chatToolsSavePrompt = document.getElementById("chat-tools-save").checked;
+  }
+  syncChatToolsRows();
   state.extraShow = document.getElementById("extra-show").checked;
   state.extraAlerts = document.getElementById("extra-alerts").checked;
   state.toolbarBadge = document.getElementById("toolbar-badge").checked;
@@ -153,6 +165,8 @@ async function save() {
       resetAlerts: state.resetAlerts,
       projectsButton: state.projectsButton,
       chatSearch: state.chatSearch,
+      chatTools: state.chatTools,
+      chatToolsSavePrompt: state.chatToolsSavePrompt,
       extraAlerts: state.extraAlerts,
       toolbarBadge: state.toolbarBadge,
       tipsEnabled: state.tipsEnabled,
@@ -189,3 +203,22 @@ CUM_I18N.onChange(() => {
   CUM_I18N.applyDom(document);
   load();
 })();
+
+// v1.6.6: the Save prompt switch sits under the chat tools switch and is only
+// live while that one is on.
+function syncChatToolsRows() {
+  const box = document.getElementById("chat-tools-save");
+  const row = document.getElementById("chat-tools-save-row");
+  if (!box) return;
+  box.disabled = !state.chatTools;
+  box.checked = state.chatTools && state.chatToolsSavePrompt;
+  if (row) row.style.opacity = state.chatTools ? "" : "0.5";
+}
+// Grey the row in and out as the switch above it is flipped (saved with Save, like the rest).
+document.getElementById("chat-tools").addEventListener("change", (e) => {
+  state.chatTools = e.target.checked;
+  syncChatToolsRows();
+});
+document.getElementById("chat-tools-save").addEventListener("change", (e) => {
+  state.chatToolsSavePrompt = e.target.checked;
+});

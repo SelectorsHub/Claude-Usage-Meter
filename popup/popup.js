@@ -726,9 +726,12 @@ setInterval(() => refreshStripButtonState(), 3000);
   const SH_TOOLS_OPEN_KEY = "sh_tools_open";
   const ALL_TOOLS_URL = "https://selectorshub.com/";
 
+  // v1.6.5: ChatGPT / Gemini / Grok Usage Meter added (first); Bookmarks Finder removed.
   const SH_TOOLS = [
+    { name: "ChatGPT Usage Meter", descKey: "p.tools.chatgptUsageMeter", url: "https://www.selectorshub.com/chatgpt-usage-meter/" },
+    { name: "Gemini Usage Meter",  descKey: "p.tools.geminiUsageMeter", url: "https://www.selectorshub.com/gemini-usage-meter/" },
+    { name: "Grok Usage Meter",    descKey: "p.tools.grokUsageMeter", url: "https://www.selectorshub.com/grok-usage-meter/" },
     { name: "Screenshot with URL", descKey: "p.tools.screenshotWithUrl", url: "https://selectorshub.com/screenshot-with-url/" },
-    { name: "Bookmarks Finder",    descKey: "p.tools.bookmarksFinder", url: "https://www.selectorshub.com/bookmarks-finder/" },
     { name: "AnyFormat",           descKey: "p.tools.anyFormat", url: "https://www.selectorshub.com/anyformat/" },
     { name: "Check My Links",      descKey: "p.tools.checkMyLinks", url: "https://selectorshub.com/checkmylinks/" },
     { name: "SelectorsHub",        descKey: "p.tools.selectorsHub", url: "https://selectorshub.com/selectorshub/" },
